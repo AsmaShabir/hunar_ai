@@ -1,0 +1,589 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:go_router/go_router.dart';
+import '../../../../core/constants/app_colors.dart';
+import '../../../../core/utils/formatters.dart';
+import '../../../../injection/service_locator.dart';
+import '../bloc/assistant_bloc.dart';
+import '../../data/models/chat_message.dart';
+
+class AssistantPage extends StatelessWidget {
+  const AssistantPage({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return BlocProvider(
+      create: (context) => getIt<AssistantBloc>()..add(LoadInitialBriefing()),
+      child: const AssistantView(),
+    );
+  }
+}
+
+class AssistantView extends StatefulWidget {
+  const AssistantView({super.key});
+
+  @override
+  State<AssistantView> createState() => _AssistantViewState();
+}
+
+class _AssistantViewState extends State<AssistantView> {
+  final TextEditingController _textController = TextEditingController();
+  final ScrollController _scrollController = ScrollController();
+
+  void _scrollToBottom() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_scrollController.hasClients) {
+        _scrollController.animateTo(
+          _scrollController.position.maxScrollExtent,
+          duration: const Duration(milliseconds: 300),
+          curve: Curves.easeOut,
+        );
+      }
+    });
+  }
+
+  void _sendMessage(String text) {
+    if (text.trim().isEmpty) return;
+    context.read<AssistantBloc>().add(SendAssistantMessage(text: text.trim()));
+    _textController.clear();
+    _scrollToBottom();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: AppColors.backgroundCream,
+      appBar: AppBar(
+        title: const Row(
+          children: [
+            Icon(Icons.auto_awesome, color: AppColors.primaryPlum, size: 22),
+            SizedBox(width: 8),
+            Text(
+              'Hunar Assistant',
+              style: TextStyle(
+                fontWeight: FontWeight.w800,
+                color: AppColors.textPrimary,
+                fontSize: 20,
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.document_scanner_outlined, color: AppColors.primaryPlum),
+            tooltip: 'Smart Order Scanner',
+            onPressed: () => context.push('/scan-order'),
+          ),
+        ],
+      ),
+      body: Column(
+        children: [
+          // Chat message list
+          Expanded(
+            child: BlocConsumer<AssistantBloc, AssistantState>(
+              listener: (context, state) {
+                _scrollToBottom();
+              },
+              builder: (context, state) {
+                final messages = state.messages;
+                return ListView.builder(
+                  controller: _scrollController,
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                  itemCount: messages.length + (state.isSending ? 1 : 0),
+                  itemBuilder: (context, index) {
+                    if (index == messages.length && state.isSending) {
+                      return _buildTypingIndicator();
+                    }
+                    final msg = messages[index];
+                    return _buildMessageItem(context, msg);
+                  },
+                );
+              },
+            ),
+          ),
+
+          // Suggested prompts chips
+          _buildQuickSuggestions(),
+
+          // Input Bar
+          _buildInputBar(),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTypingIndicator() {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      alignment: Alignment.centerLeft,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: AppColors.border),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.auto_awesome, size: 16, color: AppColors.secondaryOrchid),
+            const SizedBox(width: 8),
+            Text(
+              'Hunar is thinking...',
+              style: TextStyle(fontSize: 13, color: AppColors.textSecondary.withValues(alpha: 0.8)),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMessageItem(BuildContext context, ChatMessage msg) {
+    final isUser = msg.sender == 'user';
+    if (isUser) {
+      return Align(
+        alignment: Alignment.centerRight,
+        child: Container(
+          margin: const EdgeInsets.only(bottom: 12, left: 48),
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+          decoration: BoxDecoration(
+            color: AppColors.lightLavender,
+            borderRadius: const BorderRadius.only(
+              topLeft: Radius.circular(20),
+              topRight: Radius.circular(20),
+              bottomLeft: Radius.circular(20),
+              bottomRight: Radius.circular(4),
+            ),
+          ),
+          child: Text(
+            msg.text,
+            style: const TextStyle(
+              fontSize: 15,
+              fontWeight: FontWeight.w500,
+              color: AppColors.textPrimary,
+              height: 1.35,
+            ),
+          ),
+        ),
+      );
+    }
+
+    // Assistant Message with Structured Card
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: Container(
+        margin: const EdgeInsets.only(bottom: 16, right: 24),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // Text reply
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: const BorderRadius.only(
+                  topLeft: Radius.circular(4),
+                  topRight: Radius.circular(20),
+                  bottomLeft: Radius.circular(20),
+                  bottomRight: Radius.circular(20),
+                ),
+                border: Border.all(color: AppColors.border),
+              ),
+              child: Text(
+                msg.text,
+                style: const TextStyle(
+                  fontSize: 14.5,
+                  color: AppColors.textPrimary,
+                  height: 1.45,
+                ),
+              ),
+            ),
+
+            // Card content if present
+            if (msg.cardType != null && msg.cardData != null) ...[
+              const SizedBox(height: 10),
+              _renderCard(context, msg.cardType!, msg.cardData!, msg.pendingAction),
+            ],
+
+            // Collapsible Agent Activity (Matching Inspiration UI Image 4)
+            if (msg.executedTools.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              _buildCollapsibleActivity(msg.executedTools),
+            ],
+
+            // Pending Action Confirmation Button (Human-in-the-loop)
+            if (msg.pendingAction != null && msg.pendingAction!.status == 'pending') ...[
+              const SizedBox(height: 12),
+              _buildActionProposalButton(context, msg.pendingAction!),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _renderCard(BuildContext context, String cardType, Map<String, dynamic> data, ActionProposal? pendingAction) {
+    if (cardType == 'PaymentCard') {
+      return _buildPaymentCard(data);
+    } else if (cardType == 'OrderDraftCard') {
+      return _buildOrderDraftCard(context, data);
+    } else if (cardType == 'PricingCard') {
+      return _buildPricingCard(data);
+    } else if (cardType == 'ShoppingListCard') {
+      return _buildShoppingListCard(context, data);
+    }
+    return const SizedBox.shrink();
+  }
+
+  // Payment Card (Matching Image 3 & 4)
+  Widget _buildPaymentCard(Map<String, dynamic> data) {
+    final orderNum = data['order_number'] ?? 'Pending Order';
+    final amount = (data['amount'] as num?)?.toDouble() ?? 0.0;
+    final orderTotal = (data['order_total'] as num?)?.toDouble() ?? amount;
+    final remaining = (data['remaining_after'] as num?)?.toDouble() ?? 0.0;
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Order #$orderNum',
+            style: const TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              color: AppColors.textSecondary,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            AppFormatters.formatCurrency(amount),
+            style: const TextStyle(
+              fontSize: 26,
+              fontWeight: FontWeight.w900,
+              color: AppColors.textPrimary,
+              letterSpacing: -0.4,
+            ),
+          ),
+          const SizedBox(height: 2),
+          const Text(
+            'Advance payment',
+            style: TextStyle(
+              fontSize: 13,
+              color: AppColors.secondaryOrchid,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+          const SizedBox(height: 16),
+          Divider(color: AppColors.border, height: 1),
+          const SizedBox(height: 14),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const Text('Order total', style: TextStyle(color: AppColors.textSecondary, fontSize: 13)),
+              Text(AppFormatters.formatCurrency(orderTotal), style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const Text('Remaining', style: TextStyle(color: AppColors.textSecondary, fontSize: 13)),
+              Text(AppFormatters.formatCurrency(remaining), style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: AppColors.primaryPlum)),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  // Order Draft Card (Matching Image 1 & 2)
+  Widget _buildOrderDraftCard(BuildContext context, Map<String, dynamic> data) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Row(
+            children: [
+              Icon(Icons.cake_outlined, color: AppColors.primaryPlum, size: 20),
+              SizedBox(width: 8),
+              Text(
+                'Extracted Order Proposal',
+                style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: AppColors.primaryPlum),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          _buildInfoRow('Product', data['product_name'] ?? 'Custom item'),
+          _buildInfoRow('Quantity', '${data['quantity'] ?? 1}'),
+          _buildInfoRow('Customer', data['customer_name'] ?? 'Direct Customer'),
+          _buildInfoRow('Customization', data['customization'] ?? 'Standard'),
+          _buildInfoRow('Quoted Price', AppFormatters.formatCurrency(data['total_price'] ?? 0)),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPricingCard(Map<String, dynamic> data) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('Smart Pricing Analysis', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: AppColors.primaryPlum)),
+          const SizedBox(height: 12),
+          _buildInfoRow('Total Cost', AppFormatters.formatCurrency(data['total_cost'] ?? 0)),
+          _buildInfoRow('Recommended Price', AppFormatters.formatCurrency(data['rounded_price'] ?? 0)),
+          _buildInfoRow('Estimated Profit', AppFormatters.formatCurrency(data['estimated_profit'] ?? 0)),
+          _buildInfoRow('Actual Margin', '${data['actual_margin_percent'] ?? 40}%'),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildShoppingListCard(BuildContext context, Map<String, dynamic> data) {
+    final items = (data['items'] as List?) ?? [];
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const Text('Required Ingredients', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
+              Text(AppFormatters.formatCurrency(data['total_estimated_cost'] ?? 0), style: const TextStyle(fontWeight: FontWeight.bold, color: AppColors.primaryPlum)),
+            ],
+          ),
+          const SizedBox(height: 10),
+          ...items.take(4).map((it) => Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text('• ${it['name']}', style: const TextStyle(fontSize: 13)),
+                    Text('${it['shortage']} ${it['unit']}', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                  ],
+                ),
+              )),
+          const SizedBox(height: 12),
+          OutlinedButton(
+            onPressed: () => context.push('/shopping-list'),
+            child: const Text('View Full Shopping List'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildInfoRow(String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 110,
+            child: Text(label, style: const TextStyle(fontSize: 13, color: AppColors.textSecondary)),
+          ),
+          Expanded(
+            child: Text(value, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: AppColors.textPrimary)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // Collapsible Agent Activity (Matching Image 4)
+  Widget _buildCollapsibleActivity(List<ToolSummary> tools) {
+    return Container(
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Theme(
+        data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+        child: ExpansionTile(
+          initiallyExpanded: true,
+          dense: true,
+          leading: const Icon(Icons.hub_outlined, size: 18, color: AppColors.secondaryOrchid),
+          title: const Text(
+            'Agent activity',
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w700,
+              color: AppColors.textPrimary,
+            ),
+          ),
+          childrenPadding: const EdgeInsets.only(left: 16, right: 16, bottom: 12),
+          children: tools.map((t) {
+            return Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Row(
+                children: [
+                  const Icon(Icons.check_circle_rounded, size: 16, color: AppColors.successEmerald),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      t.summary,
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        color: AppColors.textPrimary,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          }).toList(),
+        ),
+      ),
+    );
+  }
+
+  // Human-in-the-loop Confirmation Button (Matching Image 4)
+  Widget _buildActionProposalButton(BuildContext context, ActionProposal action) {
+    return Column(
+      children: [
+        ElevatedButton(
+          onPressed: () {
+            context.read<AssistantBloc>().add(ApproveProposalAction(actionId: action.id));
+          },
+          style: ElevatedButton.styleFrom(
+            backgroundColor: AppColors.primaryPlum,
+            minimumSize: const Size.fromHeight(50),
+          ),
+          child: Text(
+            action.actionType == 'RECORD_PAYMENT' ? 'Confirm payment record' : 'Confirm & Save Order',
+            style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700),
+          ),
+        ),
+        const SizedBox(height: 6),
+        TextButton(
+          onPressed: () {
+            context.read<AssistantBloc>().add(RejectProposalAction(actionId: action.id));
+          },
+          child: const Text('Cancel / Decline Proposal', style: TextStyle(color: AppColors.errorRed, fontSize: 13)),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildQuickSuggestions() {
+    // Generic, business-category-agnostic quick prompts
+    final suggestions = [
+      "Show me today's orders",
+      "Mera pending payment kya hai?",
+      "Kal ke orders ke liye kya khareedna hoga?",
+      "Calculate price for 2500 cost 40% margin",
+    ];
+
+    return Container(
+      height: 40,
+      margin: const EdgeInsets.only(bottom: 6),
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        itemCount: suggestions.length,
+        separatorBuilder: (context, index) => const SizedBox(width: 8),
+        itemBuilder: (context, index) {
+          final s = suggestions[index];
+          return ActionChip(
+            label: Text(s, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w500)),
+            backgroundColor: Colors.white,
+            side: const BorderSide(color: AppColors.border),
+            onPressed: () => _sendMessage(s),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildInputBar() {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.04),
+            blurRadius: 10,
+            offset: const Offset(0, -2),
+          ),
+        ],
+      ),
+      child: SafeArea(
+        child: Row(
+          children: [
+            IconButton(
+              icon: const Icon(Icons.add_photo_alternate_outlined, color: AppColors.primaryPlum),
+              onPressed: () => context.push('/scan-order'),
+            ),
+            Expanded(
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                decoration: BoxDecoration(
+                  color: AppColors.backgroundCream,
+                  borderRadius: BorderRadius.circular(24),
+                ),
+                child: TextField(
+                  controller: _textController,
+                  textInputAction: TextInputAction.send,
+                  onSubmitted: _sendMessage,
+                  decoration: const InputDecoration(
+                    hintText: 'Ask Hunar...',
+                    hintStyle: TextStyle(fontSize: 14, color: AppColors.textMuted),
+                    border: InputBorder.none,
+                    isDense: true,
+                    contentPadding: EdgeInsets.symmetric(vertical: 12),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 6),
+            Container(
+              decoration: const BoxDecoration(
+                color: AppColors.primaryPlum,
+                shape: BoxShape.circle,
+              ),
+              child: IconButton(
+                icon: const Icon(Icons.mic, color: Colors.white, size: 20),
+                onPressed: () {
+                  // Mic: open the scan-order page for voice/image input
+                  context.push('/scan-order');
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

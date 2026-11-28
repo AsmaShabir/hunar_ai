@@ -1,0 +1,90 @@
+class ToolSummary {
+  final String toolName;
+  final String summary;
+  final String status;
+
+  ToolSummary({
+    required this.toolName,
+    required this.summary,
+    this.status = 'success',
+  });
+
+  factory ToolSummary.fromJson(Map<String, dynamic> json) {
+    return ToolSummary(
+      toolName: json['tool_name'] ?? '',
+      summary: json['summary'] ?? '',
+      status: json['status'] ?? 'success',
+    );
+  }
+}
+
+class ActionProposal {
+  final String id;
+  final String actionType;
+  final String status;
+  final String summary;
+  final Map<String, dynamic> payload;
+  final Map<String, dynamic>? supportingCalculations;
+  final List<String>? warnings;
+
+  ActionProposal({
+    required this.id,
+    required this.actionType,
+    required this.status,
+    required this.summary,
+    required this.payload,
+    this.supportingCalculations,
+    this.warnings,
+  });
+
+  factory ActionProposal.fromJson(Map<String, dynamic> json) {
+    return ActionProposal(
+      id: json['id'] ?? '',
+      actionType: json['action_type'] ?? '',
+      status: json['status'] ?? 'pending',
+      summary: json['summary'] ?? '',
+      payload: Map<String, dynamic>.from(json['payload'] ?? {}),
+      supportingCalculations: json['supporting_calculations'] != null ? Map<String, dynamic>.from(json['supporting_calculations']) : null,
+      warnings: (json['warnings'] as List?)?.map((e) => e.toString()).toList(),
+    );
+  }
+}
+
+class ChatMessage {
+  final String sender; // 'user' or 'assistant'
+  final String text;
+  final String? cardType;
+  final Map<String, dynamic>? cardData;
+  final List<ToolSummary> executedTools;
+  final ActionProposal? pendingAction;
+  final List<String> suggestions;
+  final DateTime timestamp;
+
+  ChatMessage({
+    required this.sender,
+    required this.text,
+    this.cardType,
+    this.cardData,
+    this.executedTools = const [],
+    this.pendingAction,
+    this.suggestions = const [],
+    DateTime? timestamp,
+  }) : timestamp = timestamp ?? DateTime.now();
+
+  factory ChatMessage.fromAssistantResponse(Map<String, dynamic> json) {
+    return ChatMessage(
+      sender: 'assistant',
+      text: json['reply'] ?? '',
+      cardType: json['card_type'],
+      cardData: json['card_data'] != null ? Map<String, dynamic>.from(json['card_data']) : null,
+      executedTools: (json['executed_tools'] as List?)
+              ?.map((e) => ToolSummary.fromJson(Map<String, dynamic>.from(e)))
+              .toList() ??
+          [],
+      pendingAction: json['pending_action'] != null
+          ? ActionProposal.fromJson(Map<String, dynamic>.from(json['pending_action']))
+          : null,
+      suggestions: (json['suggestions'] as List?)?.map((e) => e.toString()).toList() ?? [],
+    );
+  }
+}

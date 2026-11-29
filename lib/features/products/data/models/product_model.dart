@@ -11,7 +11,9 @@ class ProductMaterialModel {
 
   factory ProductMaterialModel.fromJson(Map<String, dynamic> json) {
     return ProductMaterialModel(
-      inventoryItemId: json['inventory_item_id'] ?? 0,
+      inventoryItemId: (json['inventory_item_id'] is int)
+          ? json['inventory_item_id']
+          : int.tryParse(json['inventory_item_id']?.toString() ?? '0') ?? 0,
       requiredQuantity: (json['required_quantity'] as num?)?.toDouble() ?? 0.0,
       unit: json['unit'] ?? '',
     );
@@ -52,7 +54,9 @@ class ProductModel {
       category: json['category'] ?? 'Cakes',
       sellingPrice: (json['selling_price'] as num?)?.toDouble() ?? 0.0,
       estimatedCost: (json['estimated_cost'] as num?)?.toDouble() ?? 0.0,
-      productionMinutes: json['production_minutes'] ?? 120,
+      productionMinutes: (json['production_minutes'] is int)
+          ? json['production_minutes']
+          : int.tryParse(json['production_minutes']?.toString() ?? '120') ?? 120,
     );
   }
 }

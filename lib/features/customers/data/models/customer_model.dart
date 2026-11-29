@@ -30,7 +30,9 @@ class CustomerModel {
       name: json['name'] ?? '',
       phone: json['phone_optional'] ?? json['phone'],
       notes: json['notes'],
-      totalOrders: json['total_orders'] ?? 0,
+      totalOrders: (json['total_orders'] is int)
+          ? json['total_orders']
+          : int.tryParse(json['total_orders']?.toString() ?? '0') ?? 0,
       totalSpent: (json['total_spent'] as num?)?.toDouble() ?? 0.0,
       outstandingBalance: (json['outstanding_balance'] as num?)?.toDouble() ?? 0.0,
     );

@@ -269,14 +269,17 @@ class LocalDatabase {
         whereArgs: [operationId],
       );
 
-      // Also update order if it was an order operation
+      // Also update order sync_status (and server id if provided)
+      final updateMap = <String, dynamic>{
+        'sync_status': 'synced',
+        'updated_at': DateTime.now().toUtc().toIso8601String(),
+      };
+      if (serverId != null) {
+        updateMap['id'] = serverId;
+      }
       await txn.update(
         DatabaseTables.orders,
-        {
-          'sync_status': 'synced',
-          'id': ?serverId,
-          'updated_at': DateTime.now().toUtc().toIso8601String(),
-        },
+        updateMap,
         where: 'id = ?',
         whereArgs: [entityId],
       );

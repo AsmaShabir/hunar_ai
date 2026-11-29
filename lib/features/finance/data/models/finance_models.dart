@@ -99,8 +99,15 @@ class ExpenseModel {
   });
 
   factory ExpenseModel.fromJson(Map<String, dynamic> json) {
+    int parsedId = 0;
+    if (json['id'] is int) {
+      parsedId = json['id'];
+    } else if (json['id'] != null) {
+      parsedId = int.tryParse(json['id'].toString()) ?? json['id'].hashCode;
+    }
+
     return ExpenseModel(
-      id: json['id'] ?? 0,
+      id: parsedId,
       title: json['title'] ?? '',
       category: json['category'] ?? 'Ingredients',
       amount: (json['amount'] as num?)?.toDouble() ?? 0.0,

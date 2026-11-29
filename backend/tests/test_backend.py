@@ -22,12 +22,22 @@ def override_get_db():
         db.close()
 
 app.dependency_overrides[get_db] = override_get_db
+from app.firebase import get_current_business_id
+
+TEST_BUSINESS_ID = "test_sandbox_biz"
+
+def override_get_current_business_id():
+    return TEST_BUSINESS_ID
+
+app.dependency_overrides[get_current_business_id] = override_get_current_business_id
 client = TestClient(app)
 
 @pytest.fixture(scope="module", autouse=True)
 def setup_test_data():
-    seed_demo_data("default_business", reset=False)
+    seed_demo_data(TEST_BUSINESS_ID, reset=True)
     yield
+    from app.firestore_db import FirestoreDB
+    FirestoreDB.clear_business_data(TEST_BUSINESS_ID)
 
 def test_health_check():
     response = client.get("/health")

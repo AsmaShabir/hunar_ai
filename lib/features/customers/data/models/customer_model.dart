@@ -18,8 +18,15 @@ class CustomerModel {
   });
 
   factory CustomerModel.fromJson(Map<String, dynamic> json) {
+    int parsedId = 0;
+    if (json['id'] is int) {
+      parsedId = json['id'];
+    } else if (json['id'] != null) {
+      parsedId = int.tryParse(json['id'].toString()) ?? json['id'].hashCode;
+    }
+
     return CustomerModel(
-      id: json['id'] ?? 0,
+      id: parsedId,
       name: json['name'] ?? '',
       phone: json['phone_optional'] ?? json['phone'],
       notes: json['notes'],

@@ -22,8 +22,15 @@ class InventoryItemModel {
   });
 
   factory InventoryItemModel.fromJson(Map<String, dynamic> json) {
+    int parsedId = 0;
+    if (json['id'] is int) {
+      parsedId = json['id'];
+    } else if (json['id'] != null) {
+      parsedId = int.tryParse(json['id'].toString()) ?? json['id'].hashCode;
+    }
+
     return InventoryItemModel(
-      id: json['id'] ?? 0,
+      id: parsedId,
       name: json['name'] ?? '',
       unit: json['unit'] ?? '',
       quantity: (json['quantity'] as num?)?.toDouble() ?? 0.0,
@@ -58,8 +65,15 @@ class ShoppingListItemModel {
   });
 
   factory ShoppingListItemModel.fromJson(Map<String, dynamic> json) {
+    int parsedId = 0;
+    if (json['id'] is int) {
+      parsedId = json['id'];
+    } else if (json['id'] != null) {
+      parsedId = int.tryParse(json['id'].toString()) ?? json['id'].hashCode;
+    }
+
     return ShoppingListItemModel(
-      id: json['id'] ?? 0,
+      id: parsedId,
       materialName: json['material_name'] ?? '',
       requiredQuantity: (json['required_quantity'] as num?)?.toDouble() ?? 0.0,
       availableQuantity: (json['available_quantity'] as num?)?.toDouble() ?? 0.0,
@@ -87,8 +101,15 @@ class ShoppingListModel {
   });
 
   factory ShoppingListModel.fromJson(Map<String, dynamic> json) {
+    int parsedId = 0;
+    if (json['id'] is int) {
+      parsedId = json['id'];
+    } else if (json['id'] != null) {
+      parsedId = int.tryParse(json['id'].toString()) ?? json['id'].hashCode;
+    }
+
     return ShoppingListModel(
-      id: json['id'] ?? 0,
+      id: parsedId,
       name: json['name'] ?? 'Shopping List',
       status: json['status'] ?? 'Pending',
       createdAt: json['created_at'] != null ? DateTime.parse(json['created_at']) : DateTime.now(),

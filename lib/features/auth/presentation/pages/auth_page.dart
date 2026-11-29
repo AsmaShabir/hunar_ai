@@ -44,6 +44,10 @@ class _AuthPageState extends State<AuthPage> with SingleTickerProviderStateMixin
     final password = _passwordController.text.trim();
     final name = _nameController.text.trim();
 
+    if (isSignUp && name.isEmpty) {
+      AppToast.showError(context, 'Please enter your name');
+      return;
+    }
     if (email.isEmpty || !email.contains('@')) {
       AppToast.showError(context, 'Please enter a valid email address');
       return;
@@ -56,15 +60,13 @@ class _AuthPageState extends State<AuthPage> with SingleTickerProviderStateMixin
     setState(() => _isLoading = true);
 
     try {
-      UserCredential userCred;
       if (isSignUp) {
-        userCred = await FirebaseAuth.instance.createUserWithEmailAndPassword(
+        final userCred = await FirebaseAuth.instance.createUserWithEmailAndPassword(
           email: email,
           password: password,
         );
         if (name.isNotEmpty) {
           await userCred.user?.updateDisplayName(name);
-          // Pre-seed owner name in backend profile
           try {
             final client = getIt<ApiClient>();
             await client.put(
@@ -73,36 +75,45 @@ class _AuthPageState extends State<AuthPage> with SingleTickerProviderStateMixin
             );
           } catch (_) {}
         }
+
+        if (mounted) {
+          AppToast.showSuccess(
+            context,
+            'Account created! Let\'s set up your business.',
+            title: 'Welcome to Hunar AI',
+          );
+          // New signups must complete business setup
+          context.go('/business-setup');
+        }
       } else {
-        userCred = await FirebaseAuth.instance.signInWithEmailAndPassword(
+        await FirebaseAuth.instance.signInWithEmailAndPassword(
           email: email,
           password: password,
         );
-      }
 
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setBool('hunar_guest_session', false);
-      final setupDone = prefs.getBool('hunar_setup_completed') ?? false;
+        final prefs = await SharedPreferences.getInstance();
+        final setupDone = prefs.getBool('hunar_setup_completed') ?? false;
 
-      if (mounted) {
-        AppToast.showSuccess(
-          context,
-          isSignUp ? 'Account created successfully!' : 'Welcome back to Hunar AI!',
-          title: isSignUp ? 'Account Created' : 'Logged In',
-        );
+        if (mounted) {
+          AppToast.showSuccess(
+            context,
+            'Welcome back to Hunar AI!',
+            title: 'Signed In',
+          );
 
-        if (setupDone) {
-          context.go('/dashboard');
-        } else {
-          context.go('/business-setup');
+          if (setupDone) {
+            context.go('/dashboard');
+          } else {
+            context.go('/business-setup');
+          }
         }
       }
     } on FirebaseAuthException catch (e) {
       String message = e.message ?? 'Authentication failed';
       if (e.code == 'user-not-found') {
         message = 'No account found with this email. Please create an account.';
-      } else if (e.code == 'wrong-password') {
-        message = 'Incorrect password. Please try again.';
+      } else if (e.code == 'wrong-password' || e.code == 'invalid-credential') {
+        message = 'Incorrect password or email. Please try again.';
       } else if (e.code == 'email-already-in-use') {
         message = 'An account already exists with this email. Please sign in.';
       } else if (e.code == 'weak-password') {
@@ -114,28 +125,6 @@ class _AuthPageState extends State<AuthPage> with SingleTickerProviderStateMixin
     } catch (e) {
       if (mounted) {
         AppToast.showError(context, e);
-      }
-    } finally {
-      if (mounted) {
-        setState(() => _isLoading = false);
-      }
-    }
-  }
-
-  Future<void> _continueAsGuest() async {
-    setState(() => _isLoading = true);
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setBool('hunar_guest_session', true);
-      final setupDone = prefs.getBool('hunar_setup_completed') ?? false;
-
-      if (mounted) {
-        AppToast.showInfo(context, 'Continuing in Demo / Offline Mode');
-        if (setupDone) {
-          context.go('/dashboard');
-        } else {
-          context.go('/business-setup');
-        }
       }
     } finally {
       if (mounted) {
@@ -219,7 +208,7 @@ class _AuthPageState extends State<AuthPage> with SingleTickerProviderStateMixin
                                     decoration: const InputDecoration(
                                       labelText: 'Your Full Name',
                                       prefixIcon: Icon(Icons.person_outline),
-                                      hintText: 'e.g. Fatima Khan',
+                                      hintText: 'e.g. Asma Shabbir',
                                     ),
                                   ),
                                   const SizedBox(height: 16),
@@ -231,7 +220,7 @@ class _AuthPageState extends State<AuthPage> with SingleTickerProviderStateMixin
                                   decoration: const InputDecoration(
                                     labelText: 'Email Address',
                                     prefixIcon: Icon(Icons.email_outlined),
-                                    hintText: 'e.g. baker@gmail.com',
+                                    hintText: 'e.g. asma@gmail.com',
                                   ),
                                 ),
                                 const SizedBox(height: 16),
@@ -264,7 +253,7 @@ class _AuthPageState extends State<AuthPage> with SingleTickerProviderStateMixin
                                             strokeWidth: 2,
                                           ),
                                         )
-                                      : Text(isSignUp ? 'Create Business Account' : 'Sign In'),
+                                      : Text(isSignUp ? 'Create Business Account' : 'Sign In to Hunar AI'),
                                 ),
                               ],
                             );
@@ -274,19 +263,13 @@ class _AuthPageState extends State<AuthPage> with SingleTickerProviderStateMixin
                     ],
                   ),
                 ),
-                const SizedBox(height: 24),
-
-                // Guest / Demo option
-                TextButton.icon(
-                  onPressed: _isLoading ? null : _continueAsGuest,
-                  icon: const Icon(Icons.play_circle_outline, size: 18, color: AppColors.textSecondary),
-                  label: const Text(
-                    'Explore Demo / Continue as Guest',
-                    style: TextStyle(
-                      fontSize: 14,
-                      color: AppColors.textSecondary,
-                      fontWeight: FontWeight.w600,
-                    ),
+                const SizedBox(height: 20),
+                Text(
+                  'Every entrepreneur gets their own secure cloud workspace.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: AppColors.textMuted.withValues(alpha: 0.8),
                   ),
                 ),
               ],

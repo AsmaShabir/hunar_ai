@@ -146,7 +146,7 @@ class _ProfilePageState extends State<ProfilePage> {
       try {
         await FirebaseAuth.instance.signOut();
         final prefs = await SharedPreferences.getInstance();
-        await prefs.setBool('hunar_guest_session', false);
+        await prefs.remove('hunar_setup_completed');
         if (context.mounted) context.go('/auth');
       } catch (e) {
         if (context.mounted) AppToast.showError(context, e);

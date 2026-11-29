@@ -41,25 +41,24 @@ class _SplashPageState extends State<SplashPage> with SingleTickerProviderStateM
       if (!mounted) return;
       final prefs = await SharedPreferences.getInstance();
       final setupDone = prefs.getBool('hunar_setup_completed') ?? false;
-      final isGuest = prefs.getBool('hunar_guest_session') ?? false;
+      final onboardingSeen = prefs.getBool('hunar_onboarding_seen') ?? false;
       final currentUser = FirebaseAuth.instance.currentUser;
 
       if (!mounted) return;
 
-      if (currentUser != null || isGuest) {
-        // Already logged in or guest — go straight to dashboard (or setup if not done)
+      if (currentUser != null) {
+        // User is logged in — directly go to Home / Dashboard (or finish business setup if incomplete)
         if (setupDone) {
           context.go('/dashboard');
         } else {
           context.go('/business-setup');
         }
       } else {
-        // First launch or logged out — show auth
-        if (setupDone) {
-          // They set up the app before but aren't logged in (e.g. after sign-out)
-          context.go('/auth');
-        } else {
+        // Not logged in — new users see onboarding once, then auth
+        if (!onboardingSeen) {
           context.go('/onboarding');
+        } else {
+          context.go('/auth');
         }
       }
     });

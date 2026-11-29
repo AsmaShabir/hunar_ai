@@ -69,6 +69,25 @@ class LocalDatabase {
     );
   }
 
+  Future<void> syncServerOrders(List<Map<String, dynamic>> serverRows) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      await txn.delete(
+        DatabaseTables.orders,
+        where: "sync_status = 'synced'",
+      );
+      final batch = txn.batch();
+      for (final row in serverRows) {
+        batch.insert(
+          DatabaseTables.orders,
+          row,
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      }
+      await batch.commit(noResult: true);
+    });
+  }
+
   Future<void> upsertOrdersBatch(List<Map<String, dynamic>> orderRows) async {
     final db = await database;
     final batch = db.batch();

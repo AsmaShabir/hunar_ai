@@ -18,9 +18,23 @@ class OrderItemModel {
   });
 
   factory OrderItemModel.fromJson(Map<String, dynamic> json) {
+    int parsedId = 0;
+    if (json['id'] is int) {
+      parsedId = json['id'];
+    } else if (json['id'] != null) {
+      parsedId = int.tryParse(json['id'].toString()) ?? json['id'].hashCode;
+    }
+
+    int? parsedProdId;
+    if (json['product_id'] is int) {
+      parsedProdId = json['product_id'];
+    } else if (json['product_id'] != null) {
+      parsedProdId = int.tryParse(json['product_id'].toString()) ?? json['product_id'].hashCode;
+    }
+
     return OrderItemModel(
-      id: json['id'] ?? 0,
-      productId: json['product_id'],
+      id: parsedId,
+      productId: parsedProdId,
       productName: json['product_name'] ?? 'Cake Item',
       quantity: (json['quantity'] as num?)?.toDouble() ?? 1.0,
       unitPrice: (json['unit_price'] as num?)?.toDouble() ?? 0.0,
@@ -48,8 +62,15 @@ class OrderPaymentModel {
   });
 
   factory OrderPaymentModel.fromJson(Map<String, dynamic> json) {
+    int parsedId = 0;
+    if (json['id'] is int) {
+      parsedId = json['id'];
+    } else if (json['id'] != null) {
+      parsedId = int.tryParse(json['id'].toString()) ?? json['id'].hashCode;
+    }
+
     return OrderPaymentModel(
-      id: json['id'] ?? 0,
+      id: parsedId,
       amount: (json['amount'] as num?)?.toDouble() ?? 0.0,
       method: json['method'] ?? 'Cash',
       reference: json['reference'],
@@ -110,10 +131,17 @@ class OrderModel {
       parsedId = int.tryParse(json['id'].toString()) ?? json['id'].hashCode;
     }
 
+    int parsedCustId = 0;
+    if (json['customer_id'] is int) {
+      parsedCustId = json['customer_id'];
+    } else if (json['customer_id'] != null) {
+      parsedCustId = int.tryParse(json['customer_id'].toString()) ?? json['customer_id'].hashCode;
+    }
+
     return OrderModel(
       id: parsedId,
       orderNumber: json['order_number'] ?? '',
-      customerId: json['customer_id'] ?? 0,
+      customerId: parsedCustId,
       customerName: json['customer_name'] ?? 'Customer',
       customerPhone: json['customer_phone'],
       deadline: json['deadline'] != null ? DateTime.parse(json['deadline']) : DateTime.now(),

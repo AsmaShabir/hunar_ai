@@ -1,13 +1,19 @@
 import pytest
 from fastapi.testclient import TestClient
 from app.main import app
+from app.firebase import get_current_business_id
 from app.services.seed_data import seed_demo_data
+from app.firestore_db import FirestoreDB
 
+TEST_SYNC_BIZ = "test_sandbox_sync_biz"
+app.dependency_overrides[get_current_business_id] = lambda: TEST_SYNC_BIZ
 client = TestClient(app)
 
 @pytest.fixture(scope="module", autouse=True)
 def init_data():
-    seed_demo_data("default_business", reset=False)
+    seed_demo_data(TEST_SYNC_BIZ, reset=True)
+    yield
+    FirestoreDB.clear_business_data(TEST_SYNC_BIZ)
 
 def test_sync_push_and_idempotency():
     op_id = "op-uuid-12345"

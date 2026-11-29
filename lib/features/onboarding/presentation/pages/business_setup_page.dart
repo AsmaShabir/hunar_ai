@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:go_router/go_router.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../../../core/constants/app_colors.dart';
@@ -32,6 +33,25 @@ class _BusinessSetupPageState extends State<BusinessSetupPage> {
     'Art & customized gifts',
     'Small home business',
   ];
+
+  @override
+  void initState() {
+    super.initState();
+    final user = FirebaseAuth.instance.currentUser;
+    if (user?.displayName != null && user!.displayName!.isNotEmpty) {
+      _ownerController.text = user.displayName!;
+    }
+  }
+
+  @override
+  void dispose() {
+    _ownerController.dispose();
+    _businessController.dispose();
+    _cityController.dispose();
+    _capacityController.dispose();
+    _marginController.dispose();
+    super.dispose();
+  }
 
   Future<void> _saveAndContinue() async {
     if (!_formKey.currentState!.validate()) return;
@@ -234,22 +254,6 @@ class _BusinessSetupPageState extends State<BusinessSetupPage> {
                           'Launch Hunar AI',
                           style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
                         ),
-                ),
-                const SizedBox(height: 14),
-                Center(
-                  child: TextButton(
-                    onPressed: () async {
-                      final prefs = await SharedPreferences.getInstance();
-                      await prefs.setBool('hunar_setup_completed', true);
-                      if (context.mounted) {
-                        context.go('/dashboard');
-                      }
-                    },
-                    child: const Text(
-                      'Skip for now (use default)',
-                      style: TextStyle(color: AppColors.textSecondary, fontWeight: FontWeight.w600),
-                    ),
-                  ),
                 ),
               ],
             ),

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../../../../core/constants/app_colors.dart';
 import '../../../../core/widgets/hunar_logo.dart';
 
@@ -49,7 +50,11 @@ class _OnboardingPageState extends State<OnboardingPage> {
                 children: [
                   const HunarLogo(size: 32),
                   TextButton(
-                    onPressed: () => context.go('/dashboard'),
+                    onPressed: () async {
+                      final prefs = await SharedPreferences.getInstance();
+                      await prefs.setBool('hunar_onboarding_seen', true);
+                      if (context.mounted) context.go('/auth');
+                    },
                     child: const Text(
                       'Skip',
                       style: TextStyle(
@@ -129,14 +134,16 @@ class _OnboardingPageState extends State<OnboardingPage> {
               ),
               const SizedBox(height: 32),
               ElevatedButton(
-                onPressed: () {
+                onPressed: () async {
                   if (_currentPage < _pages.length - 1) {
                     _pageController.nextPage(
                       duration: const Duration(milliseconds: 300),
                       curve: Curves.easeInOut,
                     );
                   } else {
-                    context.go('/business-setup');
+                    final prefs = await SharedPreferences.getInstance();
+                    await prefs.setBool('hunar_onboarding_seen', true);
+                    if (context.mounted) context.go('/auth');
                   }
                 },
                 child: Text(_currentPage == _pages.length - 1 ? 'Get Started' : 'Continue'),

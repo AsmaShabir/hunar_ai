@@ -80,7 +80,15 @@ class OrdersRepository {
         };
       }).toList();
 
-      await localDb.upsertOrdersBatch(rowsToCache);
+      if (search == null || search.isEmpty) {
+        if (status == null || status == 'All') {
+          await localDb.syncServerOrders(rowsToCache);
+        } else {
+          await localDb.upsertOrdersBatch(rowsToCache);
+        }
+      } else {
+        await localDb.upsertOrdersBatch(rowsToCache);
+      }
 
       // Return server authoritative list
       return serverList.map((e) => OrderModel.fromJson(e)).toList();

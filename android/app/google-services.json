@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "198985246730",
+    "project_id": "hunarai-256f6",
+    "storage_bucket": "hunarai-256f6.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:198985246730:android:b8eee4031d8613229d57f3",
+        "android_client_info": {
+          "package_name": "com.example.hunar_ai"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBUtIH9QuojADYz9XDIn3fIFWbK_Z8higo"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

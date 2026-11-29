@@ -1,66 +1,46 @@
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.orm import Session
-from app.database import get_db
-from app.models import BusinessProfile
+from app.firebase import get_current_business_id
+from app.firestore_db import FirestoreDB
 from app.schemas import BusinessProfileResponse, BusinessProfileUpdate, DashboardResponse
 from app.services.business_service import BusinessService
-from app.services.seed_data import seed_demo_data
 
 router = APIRouter(prefix="/business", tags=["Business"])
 
 @router.get("/profile", response_model=BusinessProfileResponse)
-def get_profile(db: Session = Depends(get_db)):
-    return BusinessService.get_or_create_business_profile(db)
+def get_profile(business_id: str = Depends(get_current_business_id)):
+    return BusinessService.get_or_create_business_profile(business_id)
 
 @router.put("/profile", response_model=BusinessProfileResponse)
-def update_profile(data: BusinessProfileUpdate, db: Session = Depends(get_db)):
+def update_profile(
+    data: BusinessProfileUpdate,
+    business_id: str = Depends(get_current_business_id)
+):
     try:
-        profile = BusinessService.get_or_create_business_profile(db)
-        for field, val in data.model_dump(exclude_unset=True).items():
-            setattr(profile, field, val)
-        from app.models import utcnow
-        if not profile.created_at:
-            profile.created_at = utcnow()
-        profile.updated_at = utcnow()
-        db.commit()
-        db.refresh(profile)
-        return profile
+        updated = BusinessService.update_business_profile(
+            business_id,
+            data.model_dump(exclude_unset=True)
+        )
+        return updated
     except Exception as e:
-        db.rollback()
         raise HTTPException(status_code=400, detail=f"Failed to update profile: {str(e)}")
 
 @router.get("/dashboard", response_model=DashboardResponse)
-def get_dashboard(db: Session = Depends(get_db)):
-    return BusinessService.get_dashboard_summary(db)
+def get_dashboard(business_id: str = Depends(get_current_business_id)):
+    return BusinessService.get_dashboard_summary(business_id)
 
 @router.post("/demo/seed")
-def seed_database(reset: bool = True, db: Session = Depends(get_db)):
-    seed_demo_data(db, reset=reset)
-    return {"status": "success", "message": "Demo data seeded successfully for Sweet Studio by Hunar."}
+def seed_database(reset: bool = True, business_id: str = Depends(get_current_business_id)):
+    from app.config import settings
+    if settings.APP_ENV == "production":
+        raise HTTPException(
+            status_code=403,
+            detail="Demo data seeding is disabled in production to protect real business records."
+        )
+    from app.services.seed_data import seed_demo_data
+    seed_demo_data(business_id=business_id, reset=reset)
+    return {"status": "success", "message": "Demo data seeded successfully in Firestore."}
 
 @router.post("/clear")
-def clear_database(db: Session = Depends(get_db)):
-    from app.models import (
-        StockMovement, ProductionTask, Payment, Expense, OrderItem,
-        Order, ShoppingListItem, ShoppingList, AgentMessage, AgentAction,
-        AgentActivityLog, Notification, BusinessProfile
-    )
-    db.query(StockMovement).delete()
-    db.query(ProductionTask).delete()
-    db.query(Payment).delete()
-    db.query(Expense).delete()
-    db.query(OrderItem).delete()
-    db.query(Order).delete()
-    db.query(ShoppingListItem).delete()
-    db.query(ShoppingList).delete()
-    db.query(AgentMessage).delete()
-    db.query(AgentAction).delete()
-    db.query(AgentActivityLog).delete()
-    db.query(Notification).delete()
-
-    profile = db.query(BusinessProfile).first()
-    if profile:
-        profile.owner_name = "My Business"
-        profile.business_name = "My Workspace"
-    db.commit()
+def clear_database(business_id: str = Depends(get_current_business_id)):
+    FirestoreDB.clear_business_data(business_id)
     return {"status": "success", "message": "Workspace cleared! Zero orders, zero revenue."}

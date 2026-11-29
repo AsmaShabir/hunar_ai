@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:go_router/go_router.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../../../core/constants/app_colors.dart';
@@ -40,11 +41,26 @@ class _SplashPageState extends State<SplashPage> with SingleTickerProviderStateM
       if (!mounted) return;
       final prefs = await SharedPreferences.getInstance();
       final setupDone = prefs.getBool('hunar_setup_completed') ?? false;
+      final isGuest = prefs.getBool('hunar_guest_session') ?? false;
+      final currentUser = FirebaseAuth.instance.currentUser;
+
       if (!mounted) return;
-      if (setupDone) {
-        context.go('/dashboard');
+
+      if (currentUser != null || isGuest) {
+        // Already logged in or guest — go straight to dashboard (or setup if not done)
+        if (setupDone) {
+          context.go('/dashboard');
+        } else {
+          context.go('/business-setup');
+        }
       } else {
-        context.go('/onboarding');
+        // First launch or logged out — show auth
+        if (setupDone) {
+          // They set up the app before but aren't logged in (e.g. after sign-out)
+          context.go('/auth');
+        } else {
+          context.go('/onboarding');
+        }
       }
     });
   }

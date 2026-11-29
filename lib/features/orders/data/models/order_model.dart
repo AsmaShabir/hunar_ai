@@ -79,6 +79,7 @@ class OrderModel {
   final double paidAmount;
   final double remainingBalance;
   final String paymentStatus;
+  final String syncStatus;
 
   OrderModel({
     required this.id,
@@ -98,11 +99,19 @@ class OrderModel {
     required this.paidAmount,
     required this.remainingBalance,
     required this.paymentStatus,
+    this.syncStatus = 'synced',
   });
 
   factory OrderModel.fromJson(Map<String, dynamic> json) {
+    int parsedId = 0;
+    if (json['id'] is int) {
+      parsedId = json['id'];
+    } else if (json['id'] != null) {
+      parsedId = int.tryParse(json['id'].toString()) ?? json['id'].hashCode;
+    }
+
     return OrderModel(
-      id: json['id'] ?? 0,
+      id: parsedId,
       orderNumber: json['order_number'] ?? '',
       customerId: json['customer_id'] ?? 0,
       customerName: json['customer_name'] ?? 'Customer',
@@ -125,6 +134,28 @@ class OrderModel {
       paidAmount: (json['paid_amount'] as num?)?.toDouble() ?? 0.0,
       remainingBalance: (json['remaining_balance'] as num?)?.toDouble() ?? 0.0,
       paymentStatus: json['payment_status'] ?? 'Unpaid',
+      syncStatus: json['sync_status']?.toString() ?? 'synced',
     );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'order_number': orderNumber,
+      'customer_id': customerId,
+      'customer_name': customerName,
+      'customer_phone': customerPhone,
+      'deadline': deadline.toIso8601String(),
+      'status': status,
+      'total_amount': totalAmount,
+      'cost_estimate': costEstimate,
+      'customization': customization,
+      'delivery_method': deliveryMethod,
+      'notes': notes,
+      'paid_amount': paidAmount,
+      'remaining_balance': remainingBalance,
+      'payment_status': paymentStatus,
+      'sync_status': syncStatus,
+    };
   }
 }

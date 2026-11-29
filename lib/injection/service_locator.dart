@@ -13,12 +13,23 @@ import '../features/inventory/presentation/bloc/inventory_bloc.dart';
 import '../features/schedule/data/repositories/schedule_repository.dart';
 import '../features/customers/data/repositories/customers_repository.dart';
 import '../features/products/data/repositories/products_repository.dart';
+import '../core/database/local_database.dart';
+import '../core/network/connectivity_service.dart';
+import '../core/sync/sync_manager.dart';
 
 final getIt = GetIt.instance;
 
 void setupServiceLocator() {
   // Core
   getIt.registerLazySingleton<ApiClient>(() => ApiClient());
+  getIt.registerLazySingleton<ConnectivityService>(() => ConnectivityService(apiClient: getIt<ApiClient>()));
+  getIt.registerLazySingleton<LocalDatabase>(() => LocalDatabase.instance);
+  getIt.registerLazySingleton<SyncManager>(
+    () => SyncManager(
+      apiClient: getIt<ApiClient>(),
+      connectivityService: getIt<ConnectivityService>(),
+    ),
+  );
 
   // Repositories
   getIt.registerLazySingleton<DashboardRepository>(

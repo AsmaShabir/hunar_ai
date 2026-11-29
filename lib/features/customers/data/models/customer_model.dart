@@ -21,7 +21,7 @@ class CustomerModel {
     return CustomerModel(
       id: json['id'] ?? 0,
       name: json['name'] ?? '',
-      phone: json['phone_optional'],
+      phone: json['phone_optional'] ?? json['phone'],
       notes: json['notes'],
       totalOrders: json['total_orders'] ?? 0,
       totalSpent: (json['total_spent'] as num?)?.toDouble() ?? 0.0,

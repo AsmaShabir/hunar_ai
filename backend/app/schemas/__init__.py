@@ -1,4 +1,4 @@
-from typing import List, Optional, Any, Dict
+from typing import List, Optional, Any, Dict, Union
 from pydantic import BaseModel, Field, ConfigDict
 import datetime
 
@@ -159,8 +159,8 @@ class OrderStatusUpdate(BaseModel):
     status: str
 
 class PaymentResponse(BaseModel):
-    id: int
-    order_id: int
+    id: Union[int, str]
+    order_id: Union[int, str]
     amount: float
     method: str
     reference: Optional[str] = None
@@ -170,8 +170,8 @@ class PaymentResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 class ProductionTaskResponse(BaseModel):
-    id: int
-    order_id: int
+    id: Union[int, str]
+    order_id: Union[int, str]
     title: str
     duration_minutes: int
     scheduled_start: Optional[datetime.datetime] = None

@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import '../constants/app_colors.dart';
+import '../../injection/service_locator.dart';
+import '../network/connectivity_service.dart';
+import '../sync/sync_manager.dart';
 
 class MainScaffold extends StatelessWidget {
   final Widget child;
@@ -37,12 +40,96 @@ class MainScaffold extends StatelessWidget {
     }
   }
 
+  Widget _buildSyncStatusHeader() {
+    return ValueListenableBuilder<bool>(
+      valueListenable: getIt<ConnectivityService>().isOnlineNotifier,
+      builder: (context, isOnline, _) {
+        return ValueListenableBuilder<int>(
+          valueListenable: getIt<SyncManager>().pendingCountNotifier,
+          builder: (context, pendingCount, _) {
+            if (!isOnline) {
+              return Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 16),
+                color: const Color(0xFFFEE2E2),
+                child: const SafeArea(
+                  bottom: false,
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(Icons.wifi_off_rounded, size: 14, color: AppColors.errorRed),
+                      SizedBox(width: 8),
+                      Text(
+                        'Offline Mode • Viewing local SQLite cache',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.errorRed,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }
+
+            if (pendingCount > 0) {
+              return Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 16),
+                color: const Color(0xFFFEF3C7),
+                child: SafeArea(
+                  bottom: false,
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      const Icon(Icons.cloud_upload_outlined, size: 14, color: AppColors.warningAmber),
+                      const SizedBox(width: 8),
+                      Text(
+                        '$pendingCount pending offline change(s)',
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.warningAmber,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      InkWell(
+                        onTap: () => getIt<SyncManager>().syncNow(),
+                        child: const Text(
+                          'Sync Now',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.bold,
+                            color: AppColors.primaryPlum,
+                            decoration: TextDecoration.underline,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }
+
+            return const SizedBox.shrink();
+          },
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final selectedIndex = _calculateSelectedIndex(context);
 
     return Scaffold(
-      body: child,
+      body: Column(
+        children: [
+          _buildSyncStatusHeader(),
+          Expanded(child: child),
+        ],
+      ),
       bottomNavigationBar: Container(
         decoration: BoxDecoration(
           color: Colors.white,

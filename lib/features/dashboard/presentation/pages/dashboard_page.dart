@@ -6,6 +6,7 @@ import '../../../../core/constants/app_colors.dart';
 import '../../../../core/utils/formatters.dart';
 import '../../../../core/widgets/hunar_logo.dart';
 import '../../../../core/widgets/app_toast.dart';
+import '../../../../core/sync/sync_manager.dart';
 import '../../../../injection/service_locator.dart';
 import '../bloc/dashboard_bloc.dart';
 import '../../data/models/dashboard_model.dart';
@@ -73,7 +74,10 @@ class DashboardView extends StatelessWidget {
 
     return RefreshIndicator(
       onRefresh: () async {
-        context.read<DashboardBloc>().add(RefreshDashboard());
+        await getIt<SyncManager>().syncNow();
+        if (context.mounted) {
+          context.read<DashboardBloc>().add(RefreshDashboard());
+        }
       },
       color: AppColors.primaryPlum,
       child: SingleChildScrollView(

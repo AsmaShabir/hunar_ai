@@ -1,16 +1,8 @@
 import datetime
 import json
 import uuid
-from typing import Dict, Any, List, Optional, Tuple
-from sqlalchemy.orm import Session
-from sqlalchemy import func
-
-from app.models import (
-    BusinessProfile, Customer, Product, InventoryItem, ProductMaterial,
-    Order, OrderItem, Payment, Expense, StockMovement, ProductionTask,
-    ShoppingList, ShoppingListItem, AgentAction, AgentActivityLog, Notification,
-    utcnow
-)
+from typing import Dict, Any, List, Optional
+from app.firestore_db import FirestoreDB, utcnow_iso
 from app.schemas import PricingCalculationResponse, PricingCalculationRequest
 
 class BusinessService:
@@ -28,14 +20,11 @@ class BusinessService:
         margin_decimal = req.desired_margin_percent / 100.0
         if margin_decimal >= 1.0:
             margin_decimal = 0.99
-        
-        # Recommended selling price = Total cost / (1 - desired margin as a decimal)
+
         recommended_price = total_cost / (1.0 - margin_decimal)
-        
-        # Configured rounding (e.g. to next Rs. 50)
         round_to = req.round_to_nearest if req.round_to_nearest > 0 else 1
         rounded_price = ((int(recommended_price) + round_to - 1) // round_to) * round_to
-        
+
         estimated_profit = rounded_price - total_cost
         actual_margin = (estimated_profit / rounded_price * 100.0) if rounded_price > 0 else 0.0
 
@@ -60,42 +49,51 @@ class BusinessService:
         )
 
     @staticmethod
-    def get_or_create_business_profile(db: Session) -> BusinessProfile:
-        profile = db.query(BusinessProfile).first()
-        if not profile:
-            profile = BusinessProfile()
-            db.add(profile)
-            db.commit()
-            db.refresh(profile)
-        return profile
+    def get_or_create_business_profile(business_id: str = "default_business", db: Any = None) -> Dict[str, Any]:
+        return FirestoreDB.get_business_profile(business_id)
 
     @staticmethod
-    def check_schedule_capacity(db: Session, target_date: datetime.datetime, duration_minutes: int = 120) -> Dict[str, Any]:
-        profile = BusinessService.get_or_create_business_profile(db)
-        
-        # Start and end of target day (local / UTC)
+    def update_business_profile(business_id: str, updates: Dict[str, Any]) -> Dict[str, Any]:
+        profile = FirestoreDB.get_business_profile(business_id)
+        for k, v in updates.items():
+            if v is not None:
+                profile[k] = v
+        return FirestoreDB.save_business_profile(business_id, profile)
+
+    @staticmethod
+    def check_schedule_capacity(business_id: str = "default_business", target_date: Optional[datetime.datetime] = None, duration_minutes: int = 120, db: Any = None) -> Dict[str, Any]:
+        profile = BusinessService.get_or_create_business_profile(business_id)
+        if target_date is None:
+            target_date = datetime.datetime.now(datetime.timezone.utc)
+
         day_start = target_date.replace(hour=0, minute=0, second=0, microsecond=0)
         day_end = target_date.replace(hour=23, minute=59, second=59, microsecond=999999)
-        
-        # Count non-cancelled orders on this day
-        existing_orders = db.query(Order).filter(
-            Order.deadline >= day_start,
-            Order.deadline <= day_end,
-            Order.status != "Cancelled"
-        ).all()
-        
+
+        all_orders = FirestoreDB.list_documents(business_id, "orders")
+        existing_orders = []
+        for o in all_orders:
+            if o.get("status") == "Cancelled":
+                continue
+            d_str = o.get("deadline")
+            if d_str:
+                try:
+                    d_dt = datetime.datetime.fromisoformat(d_str.replace("Z", "+00:00"))
+                    if day_start <= d_dt <= day_end:
+                        existing_orders.append(o)
+                except Exception:
+                    pass
+
         orders_count = len(existing_orders)
         workload_minutes = sum(
-            sum(t.duration_minutes for t in o.tasks) if o.tasks else 120 
+            sum(t.get("duration_minutes", 120) for t in o.get("tasks", [])) if o.get("tasks") else 120
             for o in existing_orders
         )
-        
-        capacity = profile.daily_capacity
+
+        capacity = profile.get("daily_capacity", 5)
         has_conflict = (orders_count >= capacity)
-        
+
         suggested_alt = None
         if has_conflict:
-            # Check next day
             next_day = target_date + datetime.timedelta(days=1)
             suggested_alt = f"Consider scheduling on {next_day.strftime('%A, %b %d')} where slots are available."
 
@@ -110,8 +108,8 @@ class BusinessService:
         }
 
     @staticmethod
-    def check_required_materials_for_product(db: Session, product_id: int, quantity: float = 1.0) -> Dict[str, Any]:
-        product = db.query(Product).filter(Product.id == product_id).first()
+    def check_required_materials_for_product(business_id: str, product_id: Any, quantity: float = 1.0, db: Any = None) -> Dict[str, Any]:
+        product = FirestoreDB.get_document(business_id, "products", product_id)
         if not product:
             return {"error": "Product not found", "available": False, "shortages": []}
 
@@ -119,22 +117,27 @@ class BusinessService:
         material_details = []
         is_sufficient = True
 
-        for mat in product.materials:
-            inv = mat.inventory_item
-            req_qty = mat.required_quantity * quantity
-            available = inv.quantity - inv.reserved_quantity
+        materials = product.get("materials", [])
+        for mat in materials:
+            inv_id = mat.get("inventory_item_id")
+            inv = FirestoreDB.get_document(business_id, "inventory", inv_id) if inv_id else None
+            req_qty = float(mat.get("required_quantity", 1.0)) * quantity
+            available = float(inv.get("quantity", 0.0) - inv.get("reserved_quantity", 0.0)) if inv else 0.0
             has_enough = available >= req_qty
-            
+
+            cost_per_unit = float(inv.get("cost_per_unit", 0.0)) if inv else float(mat.get("unit_cost", 0.0))
+            shortage_qty = max(0.0, req_qty - available)
+
             detail = {
-                "inventory_item_id": inv.id,
-                "material_name": inv.name,
+                "inventory_item_id": inv_id,
+                "material_name": inv.get("name") if inv else mat.get("material_name", "Material"),
                 "required": req_qty,
                 "available": max(0.0, available),
-                "unit": mat.unit,
+                "unit": mat.get("unit", "units"),
                 "has_enough": has_enough,
-                "shortage": max(0.0, req_qty - available),
-                "cost_per_unit": inv.cost_per_unit,
-                "estimated_purchase_cost": max(0.0, req_qty - available) * inv.cost_per_unit
+                "shortage": shortage_qty,
+                "cost_per_unit": cost_per_unit,
+                "estimated_purchase_cost": shortage_qty * cost_per_unit
             }
             material_details.append(detail)
             if not has_enough:
@@ -142,7 +145,7 @@ class BusinessService:
                 shortages.append(detail)
 
         return {
-            "product_name": product.name,
+            "product_name": product.get("name", "Product"),
             "quantity": quantity,
             "is_sufficient": is_sufficient,
             "materials": material_details,
@@ -151,176 +154,216 @@ class BusinessService:
 
     @staticmethod
     def create_order(
-        db: Session,
-        customer_id: int,
+        business_id: str,
+        customer_id: Any,
         deadline: datetime.datetime,
         items: List[Dict[str, Any]],
         customization: Optional[str] = None,
         delivery_method: str = "Pickup",
         notes: Optional[str] = None,
         advance_payment: float = 0.0,
-        payment_method: str = "Cash"
-    ) -> Order:
-        # Generate sequential order number HN-XXXX
-        order_count = db.query(func.count(Order.id)).scalar() or 0
-        order_number = f"HN-{(order_count + 1):04d}"
+        payment_method: str = "Cash",
+        order_number: Optional[str] = None,
+        client_id: Optional[str] = None,
+        db: Any = None
+    ) -> Dict[str, Any]:
+        # Idempotency check: if client_id already exists, return existing record
+        if client_id:
+            existing = FirestoreDB.get_document(business_id, "orders", client_id)
+            if existing:
+                return existing
+
+        all_orders = FirestoreDB.list_documents(business_id, "orders")
+        order_count = len(all_orders)
+        if not order_number:
+            order_number = f"HN-{(order_count + 1):04d}"
+
+        # Resolve customer name
+        customer = FirestoreDB.get_document(business_id, "customers", customer_id)
+        customer_name = customer.get("name", "Customer") if customer else "Customer"
 
         subtotal = 0.0
         cost_estimate = 0.0
+        processed_items = []
+        tasks = []
 
-        db_order = Order(
-            order_number=order_number,
-            customer_id=customer_id,
-            deadline=deadline,
-            status="Confirmed",
-            subtotal=0.0,
-            total_amount=0.0,
-            cost_estimate=0.0,
-            customization=customization,
-            delivery_method=delivery_method,
-            notes=notes
-        )
-        db.add(db_order)
-        db.flush()
+        new_order_id = client_id or f"ord_{uuid.uuid4().hex[:12]}"
 
-        for item_data in items:
-            product_id = item_data.get("product_id")
+        for idx, item_data in enumerate(items):
+            prod_id = item_data.get("product_id")
             qty = float(item_data.get("quantity", 1.0))
             price = float(item_data.get("unit_price", 0.0))
             cost = float(item_data.get("estimated_unit_cost", 0.0))
 
-            product = None
-            if product_id:
-                product = db.query(Product).filter(Product.id == product_id).first()
-                if product and price == 0.0:
-                    price = product.selling_price
-                if product and cost == 0.0:
-                    cost = product.estimated_cost
+            product = FirestoreDB.get_document(business_id, "products", prod_id) if prod_id else None
+            p_name = item_data.get("product_name") or (product.get("name") if product else "Custom Cake")
+
+            if product and price == 0.0:
+                price = float(product.get("selling_price", 0.0))
+            if product and cost == 0.0:
+                cost = float(product.get("estimated_cost", 0.0))
 
             subtotal += price * qty
             cost_estimate += cost * qty
 
-            order_item = OrderItem(
-                order_id=db_order.id,
-                product_id=product_id,
-                quantity=qty,
-                unit_price=price,
-                estimated_unit_cost=cost,
-                notes=item_data.get("notes")
-            )
-            db.add(order_item)
+            processed_items.append({
+                "id": idx + 1,
+                "product_id": prod_id,
+                "product_name": p_name,
+                "quantity": qty,
+                "unit_price": price,
+                "estimated_unit_cost": cost,
+                "subtotal": price * qty,
+                "notes": item_data.get("notes")
+            })
 
-            # Reserve materials
+            # Reserve inventory
             if product:
-                for mat in product.materials:
-                    inv = mat.inventory_item
-                    reserve_amount = mat.required_quantity * qty
-                    inv.reserved_quantity += reserve_amount
-                    db.add(StockMovement(
-                        inventory_item_id=inv.id,
-                        movement_type="RESERVATION",
-                        quantity=reserve_amount,
-                        linked_order_id=db_order.id,
-                        reference=f"Reserved for order {db_order.order_number}"
-                    ))
+                for mat in product.get("materials", []):
+                    inv_id = mat.get("inventory_item_id")
+                    inv = FirestoreDB.get_document(business_id, "inventory", inv_id) if inv_id else None
+                    if inv:
+                        reserve_amount = float(mat.get("required_quantity", 1.0)) * qty
+                        inv["reserved_quantity"] = float(inv.get("reserved_quantity", 0.0)) + reserve_amount
+                        FirestoreDB.save_document(business_id, "inventory", inv_id, inv)
 
-                # Create production task
-                db.add(ProductionTask(
-                    order_id=db_order.id,
-                    title=f"Bake & Decorate: {product.name}",
-                    duration_minutes=product.production_minutes,
-                    scheduled_start=deadline - datetime.timedelta(minutes=product.production_minutes + 60),
-                    scheduled_end=deadline - datetime.timedelta(minutes=30),
-                    status="Pending"
-                ))
+                tasks.append({
+                    "id": f"task_{new_order_id}_{idx}",
+                    "order_id": new_order_id,
+                    "title": f"Prepare & Finish: {p_name}",
+                    "duration_minutes": product.get("production_minutes", 120),
+                    "status": "Pending"
+                })
 
-        db_order.subtotal = subtotal
-        db_order.total_amount = subtotal
-        db_order.cost_estimate = cost_estimate
-
-        # Record advance payment if provided
+        payments_list = []
+        paid_amount = 0.0
         if advance_payment > 0:
-            db.add(Payment(
-                order_id=db_order.id,
-                amount=advance_payment,
-                method=payment_method,
-                reference=f"ADV-{db_order.order_number}",
-                notes="Advance payment on confirmation",
-                payment_date=utcnow()
-            ))
+            paid_amount = advance_payment
+            pay_id = f"pay_{uuid.uuid4().hex[:8]}"
+            pay_data = {
+                "id": pay_id,
+                "order_id": new_order_id,
+                "amount": advance_payment,
+                "method": payment_method,
+                "reference": f"ADV-{order_number}",
+                "notes": "Advance payment on confirmation",
+                "payment_date": utcnow_iso()
+            }
+            FirestoreDB.save_document(business_id, "payments", pay_id, pay_data)
+            payments_list.append(pay_data)
 
-        # Create local notification
-        db.add(Notification(
-            title=f"New Order Confirmed: {db_order.order_number}",
-            message=f"Order for {db_order.customer.name if db_order.customer else 'Customer'} due on {deadline.strftime('%b %d, %I:%M %p')}.",
-            category="order",
-            reference_id=str(db_order.id),
-            reference_type="order"
-        ))
+        remaining_balance = max(0.0, subtotal - paid_amount)
+        payment_status = "Paid" if remaining_balance == 0 else ("Partial" if paid_amount > 0 else "Unpaid")
 
-        db.commit()
-        db.refresh(db_order)
-        return db_order
+        deadline_str = deadline.isoformat() if isinstance(deadline, datetime.datetime) else str(deadline)
+
+        order_record = {
+            "id": new_order_id,
+            "order_number": order_number,
+            "customer_id": customer_id,
+            "customer_name": customer_name,
+            "deadline": deadline_str,
+            "status": "Confirmed",
+            "subtotal": subtotal,
+            "total_amount": subtotal,
+            "cost_estimate": cost_estimate,
+            "paid_amount": paid_amount,
+            "remaining_balance": remaining_balance,
+            "payment_status": payment_status,
+            "delivery_method": delivery_method,
+            "customization": customization,
+            "notes": notes,
+            "items": processed_items,
+            "tasks": tasks,
+            "payments": payments_list,
+            "sync_status": "synced",
+            "created_at": utcnow_iso(),
+            "updated_at": utcnow_iso()
+        }
+
+        FirestoreDB.save_document(business_id, "orders", new_order_id, order_record)
+
+        # Create notification
+        notif_id = f"notif_{uuid.uuid4().hex[:8]}"
+        FirestoreDB.save_document(business_id, "notifications", notif_id, {
+            "id": notif_id,
+            "title": f"New Order Confirmed: {order_number}",
+            "message": f"Order for {customer_name} due on {deadline_str}.",
+            "category": "order",
+            "reference_id": str(new_order_id),
+            "is_read": False,
+            "created_at": utcnow_iso()
+        })
+
+        return order_record
 
     @staticmethod
     def record_payment(
-        db: Session,
-        order_id: int,
+        business_id: str,
+        order_id: Any,
         amount: float,
         method: str = "Cash",
         reference: Optional[str] = None,
         notes: Optional[str] = None,
-        payment_date: Optional[datetime.datetime] = None
-    ) -> Payment:
-        order = db.query(Order).filter(Order.id == order_id).first()
+        payment_date: Optional[datetime.datetime] = None,
+        db: Any = None
+    ) -> Dict[str, Any]:
+        order = FirestoreDB.get_document(business_id, "orders", order_id)
         if not order:
             raise ValueError(f"Order #{order_id} not found.")
 
-        # Calculate already paid
-        paid_so_far = sum(p.amount for p in order.payments if not p.reversal_reference)
-        remaining = order.total_amount - paid_so_far
+        existing_payments = order.get("payments", [])
+        paid_so_far = sum(float(p.get("amount", 0.0)) for p in existing_payments if not p.get("reversal_reference"))
+        remaining = float(order.get("total_amount", 0.0)) - paid_so_far
 
         if amount <= 0:
             raise ValueError("Payment amount must be greater than zero.")
         if amount > remaining + 0.01:
             raise ValueError(f"Payment of Rs. {amount:,.0f} exceeds remaining balance of Rs. {remaining:,.0f}.")
 
-        # Check duplicate reference
-        if reference:
-            existing = db.query(Payment).filter(
-                Payment.order_id == order_id,
-                Payment.reference == reference,
-                Payment.reversal_reference == None
-            ).first()
-            if existing:
-                raise ValueError(f"Payment reference '{reference}' has already been recorded for this order.")
+        pay_id = f"pay_{uuid.uuid4().hex[:8]}"
+        date_str = payment_date.isoformat() if isinstance(payment_date, datetime.datetime) else (payment_date or utcnow_iso())
 
-        payment = Payment(
-            order_id=order_id,
-            amount=amount,
-            method=method,
-            reference=reference,
-            notes=notes,
-            payment_date=payment_date or utcnow()
-        )
-        db.add(payment)
+        payment_data = {
+            "id": pay_id,
+            "order_id": order_id,
+            "amount": amount,
+            "method": method,
+            "reference": reference,
+            "notes": notes,
+            "payment_date": date_str,
+            "created_at": utcnow_iso()
+        }
+        FirestoreDB.save_document(business_id, "payments", pay_id, payment_data)
 
-        # Notify
-        db.add(Notification(
-            title=f"Payment Recorded: Rs. {amount:,.0f}",
-            message=f"Payment received for order {order.order_number} via {method}.",
-            category="finance",
-            reference_id=str(order.id),
-            reference_type="payment"
-        ))
+        # Update order balance
+        existing_payments.append(payment_data)
+        new_paid = paid_so_far + amount
+        new_remaining = max(0.0, float(order.get("total_amount", 0.0)) - new_paid)
+        order["payments"] = existing_payments
+        order["paid_amount"] = new_paid
+        order["remaining_balance"] = new_remaining
+        order["payment_status"] = "Paid" if new_remaining == 0 else "Partial"
+        order["updated_at"] = utcnow_iso()
+        FirestoreDB.save_document(business_id, "orders", order_id, order)
 
-        db.commit()
-        db.refresh(payment)
-        return payment
+        # Notification
+        notif_id = f"notif_{uuid.uuid4().hex[:8]}"
+        FirestoreDB.save_document(business_id, "notifications", notif_id, {
+            "id": notif_id,
+            "title": f"Payment Recorded: Rs. {amount:,.0f}",
+            "message": f"Payment received for order {order.get('order_number')} via {method}.",
+            "category": "finance",
+            "reference_id": str(order_id),
+            "is_read": False,
+            "created_at": utcnow_iso()
+        })
+
+        return payment_data
 
     @staticmethod
-    def update_order_status(db: Session, order_id: int, new_status: str) -> Order:
-        order = db.query(Order).filter(Order.id == order_id).first()
+    def update_order_status(business_id: str, order_id: Any, new_status: str, db: Any = None) -> Dict[str, Any]:
+        order = FirestoreDB.get_document(business_id, "orders", order_id)
         if not order:
             raise ValueError(f"Order #{order_id} not found.")
 
@@ -328,220 +371,201 @@ class BusinessService:
         if new_status not in valid_statuses:
             raise ValueError(f"Invalid status: {new_status}. Must be one of {valid_statuses}")
 
-        old_status = order.status
-        order.status = new_status
+        old_status = order.get("status")
+        order["status"] = new_status
+        order["updated_at"] = utcnow_iso()
 
-        # If delivered or ready (production complete), consume reserved materials
-        if new_status in ["Ready", "Delivered"] and old_status not in ["Ready", "Delivered"]:
-            for item in order.items:
-                if item.product:
-                    for mat in item.product.materials:
-                        inv = mat.inventory_item
-                        qty_used = mat.required_quantity * item.quantity
-                        inv.reserved_quantity = max(0.0, inv.reserved_quantity - qty_used)
-                        inv.quantity = max(0.0, inv.quantity - qty_used)
-                        db.add(StockMovement(
-                            inventory_item_id=inv.id,
-                            movement_type="CONSUMPTION",
-                            quantity=qty_used,
-                            linked_order_id=order.id,
-                            reference=f"Consumed for {order.order_number}"
-                        ))
-
-        # If cancelled, release reservations
+        # If cancelled, release reserved stock
         if new_status == "Cancelled" and old_status != "Cancelled":
-            for item in order.items:
-                if item.product:
-                    for mat in item.product.materials:
-                        inv = mat.inventory_item
-                        qty_rel = mat.required_quantity * item.quantity
-                        inv.reserved_quantity = max(0.0, inv.reserved_quantity - qty_rel)
-                        db.add(StockMovement(
-                            inventory_item_id=inv.id,
-                            movement_type="RELEASE",
-                            quantity=qty_rel,
-                            linked_order_id=order.id,
-                            reference=f"Released from cancelled order {order.order_number}"
-                        ))
+            for it in order.get("items", []):
+                prod_id = it.get("product_id")
+                prod = FirestoreDB.get_document(business_id, "products", prod_id) if prod_id else None
+                if prod:
+                    for mat in prod.get("materials", []):
+                        inv_id = mat.get("inventory_item_id")
+                        inv = FirestoreDB.get_document(business_id, "inventory", inv_id) if inv_id else None
+                        if inv:
+                            rel = float(mat.get("required_quantity", 1.0)) * float(it.get("quantity", 1.0))
+                            inv["reserved_quantity"] = max(0.0, float(inv.get("reserved_quantity", 0.0)) - rel)
+                            FirestoreDB.save_document(business_id, "inventory", inv_id, inv)
 
-        db.commit()
-        db.refresh(order)
+        # If delivered or ready, consume stock
+        if new_status in ["Ready", "Delivered"] and old_status not in ["Ready", "Delivered"]:
+            for it in order.get("items", []):
+                prod_id = it.get("product_id")
+                prod = FirestoreDB.get_document(business_id, "products", prod_id) if prod_id else None
+                if prod:
+                    for mat in prod.get("materials", []):
+                        inv_id = mat.get("inventory_item_id")
+                        inv = FirestoreDB.get_document(business_id, "inventory", inv_id) if inv_id else None
+                        if inv:
+                            used = float(mat.get("required_quantity", 1.0)) * float(it.get("quantity", 1.0))
+                            inv["reserved_quantity"] = max(0.0, float(inv.get("reserved_quantity", 0.0)) - used)
+                            inv["quantity"] = max(0.0, float(inv.get("quantity", 0.0)) - used)
+                            FirestoreDB.save_document(business_id, "inventory", inv_id, inv)
+
+        FirestoreDB.save_document(business_id, "orders", order_id, order)
         return order
 
     @staticmethod
-    def generate_smart_shopping_list(db: Session) -> ShoppingList:
-        # Get all upcoming confirmed or in-progress orders
-        upcoming_orders = db.query(Order).filter(
-            Order.status.in_(["Confirmed", "In Progress"])
-        ).all()
+    def generate_smart_shopping_list(business_id: str, db: Any = None) -> Dict[str, Any]:
+        all_orders = FirestoreDB.list_documents(business_id, "orders")
+        upcoming = [o for o in all_orders if o.get("status") in ["Confirmed", "In Progress"]]
 
-        material_requirements: Dict[int, Dict[str, Any]] = {}
-
-        for o in upcoming_orders:
-            for item in o.items:
-                if item.product:
-                    for mat in item.product.materials:
-                        inv_id = mat.inventory_item_id
-                        needed = mat.required_quantity * item.quantity
-                        if inv_id not in material_requirements:
-                            material_requirements[inv_id] = {
-                                "item": mat.inventory_item,
+        requirements: Dict[str, Dict[str, Any]] = {}
+        for o in upcoming:
+            for item in o.get("items", []):
+                prod_id = item.get("product_id")
+                prod = FirestoreDB.get_document(business_id, "products", prod_id) if prod_id else None
+                if prod:
+                    for mat in prod.get("materials", []):
+                        inv_id = str(mat.get("inventory_item_id"))
+                        needed = float(mat.get("required_quantity", 1.0)) * float(item.get("quantity", 1.0))
+                        if inv_id not in requirements:
+                            inv = FirestoreDB.get_document(business_id, "inventory", inv_id)
+                            requirements[inv_id] = {
+                                "item": inv,
                                 "required": 0.0,
-                                "unit": mat.unit
+                                "unit": mat.get("unit", "units"),
+                                "material_name": mat.get("material_name") or (inv.get("name") if inv else "Item")
                             }
-                        material_requirements[inv_id]["required"] += needed
+                        requirements[inv_id]["required"] += needed
 
-        shopping_list = ShoppingList(
-            name=f"Shopping List - {datetime.datetime.now().strftime('%b %d, %Y')}",
-            status="Pending"
-        )
-        db.add(shopping_list)
-        db.flush()
-
-        for inv_id, req_data in material_requirements.items():
-            inv = req_data["item"]
-            needed = req_data["required"]
-            available = max(0.0, inv.quantity)
+        items_list = []
+        for inv_id, req in requirements.items():
+            inv = req["item"]
+            needed = req["required"]
+            available = max(0.0, float(inv.get("quantity", 0.0)) if inv else 0.0)
             shortage = max(0.0, needed - available)
-            cost = shortage * inv.cost_per_unit
+            cost_unit = float(inv.get("cost_per_unit", 0.0)) if inv else 100.0
+            items_list.append({
+                "id": len(items_list) + 1,
+                "material_name": req["material_name"],
+                "required_quantity": round(needed, 2),
+                "available_quantity": round(available, 2),
+                "shortage_quantity": round(shortage, 2),
+                "unit": req["unit"],
+                "estimated_cost": round(shortage * cost_unit, 2),
+                "is_purchased": False
+            })
 
-            db.add(ShoppingListItem(
-                list_id=shopping_list.id,
-                inventory_item_id=inv.id,
-                material_name=inv.name,
-                required_quantity=round(needed, 2),
-                available_quantity=round(available, 2),
-                shortage_quantity=round(shortage, 2),
-                unit=req_data["unit"],
-                estimated_cost=round(cost, 2),
-                is_purchased=False
-            ))
-
-        db.commit()
-        db.refresh(shopping_list)
+        list_id = f"shop_{uuid.uuid4().hex[:8]}"
+        shopping_list = {
+            "id": list_id,
+            "title": f"Shopping List - {datetime.datetime.now().strftime('%b %d, %Y')}",
+            "items": items_list,
+            "created_at": utcnow_iso()
+        }
+        FirestoreDB.save_document(business_id, "shopping_lists", list_id, shopping_list)
         return shopping_list
 
     @staticmethod
-    def get_dashboard_summary(db: Session) -> Dict[str, Any]:
-        profile = BusinessService.get_or_create_business_profile(db)
-        now = utcnow()
+    def get_dashboard_summary(business_id: str = "default_business", db: Any = None) -> Dict[str, Any]:
+        profile = FirestoreDB.get_business_profile(business_id)
+        now = datetime.datetime.now(datetime.timezone.utc)
         start_of_month = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
         start_of_today = now.replace(hour=0, minute=0, second=0, microsecond=0)
         end_of_today = now.replace(hour=23, minute=59, second=59, microsecond=999999)
 
-        # Non-cancelled orders this month
-        month_orders = db.query(Order).filter(
-            Order.deadline >= start_of_month,
-            Order.status != "Cancelled"
-        ).all()
+        all_orders = FirestoreDB.list_documents(business_id, "orders")
+        monthly_revenue = 0.0
+        monthly_cost = 0.0
+        today_orders_count = 0
+        pending_orders_count = 0
+        total_sales = 0.0
 
-        monthly_revenue = sum(o.total_amount for o in month_orders)
-        monthly_cost = sum(o.cost_estimate for o in month_orders)
-        
-        # Expenses recorded this month
-        month_expenses = db.query(Expense).filter(
-            Expense.expense_date >= start_of_month
-        ).all()
-        total_month_expenses = sum(e.amount for e in month_expenses)
-        
-        # Monthly profit = total_amount - cost_estimate (or net with expenses)
-        monthly_profit = max(0.0, monthly_revenue - monthly_cost)
+        for o in all_orders:
+            status = o.get("status", "New")
+            tot = float(o.get("total_amount", 0.0))
+            cost = float(o.get("cost_estimate", 0.0))
 
-        # Today's orders
-        today_orders = db.query(Order).filter(
-            Order.deadline >= start_of_today,
-            Order.deadline <= end_of_today,
-            Order.status != "Cancelled"
-        ).count()
+            if status != "Cancelled":
+                total_sales += tot
+                d_str = o.get("deadline")
+                if d_str:
+                    try:
+                        d_dt = datetime.datetime.fromisoformat(d_str.replace("Z", "+00:00"))
+                        if d_dt >= start_of_month:
+                            monthly_revenue += tot
+                            monthly_cost += cost
+                        if start_of_today <= d_dt <= end_of_today:
+                            today_orders_count += 1
+                    except Exception:
+                        pass
 
-        # Pending orders (not Delivered and not Cancelled)
-        pending_orders = db.query(Order).filter(
-            Order.status.in_(["New", "Confirmed", "In Progress", "Ready"])
-        ).count()
+                if status in ["New", "Confirmed", "In Progress", "Ready"]:
+                    pending_orders_count += 1
 
-        # Outstanding balances
-        all_active_orders = db.query(Order).filter(Order.status != "Cancelled").all()
-        total_sales = sum(o.total_amount for o in all_active_orders)
-        total_payments = db.query(func.sum(Payment.amount)).filter(Payment.reversal_reference == None).scalar() or 0.0
+        all_payments = FirestoreDB.list_documents(business_id, "payments")
+        total_payments = sum(float(p.get("amount", 0.0)) for p in all_payments if not p.get("reversal_reference"))
         unpaid_amount = max(0.0, total_sales - total_payments)
 
-        # Low stock items
-        low_stock_count = db.query(InventoryItem).filter(
-            (InventoryItem.quantity - InventoryItem.reserved_quantity) <= InventoryItem.low_stock_threshold
-        ).count()
+        all_inventory = FirestoreDB.list_documents(business_id, "inventory")
+        low_stock_count = 0
+        for inv in all_inventory:
+            qty = float(inv.get("quantity", 0.0))
+            res = float(inv.get("reserved_quantity", 0.0))
+            thresh = float(inv.get("low_stock_threshold", 5.0))
+            if (qty - res) <= thresh:
+                low_stock_count += 1
 
-        # Weekly sales (last 7 days)
+        # 7-day sales breakdown
         weekly_sales = []
         for i in range(6, -1, -1):
             day_target = now - datetime.timedelta(days=i)
+            day_name = day_target.strftime("%a")
             d_start = day_target.replace(hour=0, minute=0, second=0, microsecond=0)
             d_end = day_target.replace(hour=23, minute=59, second=59, microsecond=999999)
-            d_orders = db.query(Order).filter(
-                Order.deadline >= d_start,
-                Order.deadline <= d_end,
-                Order.status != "Cancelled"
-            ).all()
-            d_rev = sum(o.total_amount for o in d_orders)
+
+            d_sales = 0.0
+            for o in all_orders:
+                if o.get("status") != "Cancelled":
+                    d_str = o.get("deadline")
+                    if d_str:
+                        try:
+                            d_dt = datetime.datetime.fromisoformat(d_str.replace("Z", "+00:00"))
+                            if d_start <= d_dt <= d_end:
+                                d_sales += float(o.get("total_amount", 0.0))
+                        except Exception:
+                            pass
+
             weekly_sales.append({
-                "day": day_target.strftime("%a"),
-                "date": day_target.strftime("%Y-%m-%d"),
-                "sales": float(d_rev)
+                "day": day_name,
+                "amount": d_sales,
+                "date": day_target.strftime("%Y-%m-%d")
             })
 
-        # Tomorrow orders count for briefing
-        tmrw_start = start_of_today + datetime.timedelta(days=1)
-        tmrw_end = end_of_today + datetime.timedelta(days=1)
-        tmrw_count = db.query(Order).filter(
-            Order.deadline >= tmrw_start,
-            Order.deadline <= tmrw_end,
-            Order.status != "Cancelled"
-        ).count()
+        monthly_profit = max(0.0, monthly_revenue - monthly_cost)
 
-        briefing = (
-            f"You have {tmrw_count} orders due tomorrow. "
-            f"You have Rs. {int(unpaid_amount):,} in outstanding balances, "
-            f"and {low_stock_count} ingredients are running low on stock."
-        )
-
-        # Upcoming priorities
-        priorities = []
-        upcoming_deadlines = db.query(Order).filter(
-            Order.status.in_(["Confirmed", "In Progress"]),
-            Order.deadline >= start_of_today
-        ).order_by(Order.deadline.asc()).limit(3).all()
-
-        for o in upcoming_deadlines:
-            priorities.append({
-                "type": "order",
-                "title": f"Order {o.order_number} deadline",
-                "description": f"{o.customer.name} - {o.customization or 'Cake order'} due {o.deadline.strftime('%a %I:%M %p')}",
-                "priority": "High"
-            })
-
-        if low_stock_count > 0:
-            low_items = db.query(InventoryItem).filter(
-                (InventoryItem.quantity - InventoryItem.reserved_quantity) <= InventoryItem.low_stock_threshold
-            ).limit(2).all()
-            for li in low_items:
-                priorities.append({
-                    "type": "inventory",
-                    "title": f"Low stock: {li.name}",
-                    "description": f"Only {li.quantity - li.reserved_quantity:.1f} {li.unit} remaining.",
-                    "priority": "Medium"
-                })
+        # Hunar AI Briefing
+        if pending_orders_count == 0 and monthly_revenue == 0.0:
+            hunar_briefing = "Welcome to Hunar AI! Your business workspace is active. Create your first order or scan WhatsApp inquiries to get started."
+        else:
+            hunar_briefing = f"Good day {profile.get('owner_name', 'Owner')}! You have {pending_orders_count} pending orders with Rs. {unpaid_amount:,.0f} outstanding. {low_stock_count} ingredients need restocking."
 
         return {
-            "business_name": profile.business_name,
-            "owner_name": profile.owner_name,
-            "currency": profile.currency,
-            "monthly_revenue": float(monthly_revenue),
-            "monthly_profit": float(monthly_profit),
-            "revenue_growth_pct": 12.0,  # +12% this month
-            "today_orders_count": today_orders,
-            "pending_orders_count": pending_orders,
-            "unpaid_amount": float(unpaid_amount),
+            "business_name": profile.get("business_name", "My Business"),
+            "owner_name": profile.get("owner_name", "Business Owner"),
+            "currency": profile.get("currency", "PKR"),
+            "monthly_revenue": monthly_revenue,
+            "monthly_profit": monthly_profit,
+            "revenue_growth_pct": 12.0,
+            "today_orders_count": today_orders_count,
+            "pending_orders_count": pending_orders_count,
+            "unpaid_amount": unpaid_amount,
             "low_stock_count": low_stock_count,
             "weekly_sales": weekly_sales,
-            "hunar_briefing": briefing,
-            "upcoming_priorities": priorities
+            "hunar_briefing": hunar_briefing,
+            "upcoming_priorities": [
+                {
+                    "title": f"{pending_orders_count} orders currently in pipeline",
+                    "subtitle": "Tap to view schedule & workflow",
+                    "type": "order"
+                },
+                {
+                    "title": f"Rs. {unpaid_amount:,.0f} balance pending collection",
+                    "subtitle": "Follow up with customers",
+                    "type": "payment"
+                }
+            ]
         }

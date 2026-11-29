@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 import '../../../../core/constants/app_colors.dart';
 import '../../../../core/utils/formatters.dart';
 import '../../../../injection/service_locator.dart';
+import '../../../../core/sync/sync_manager.dart';
 import '../bloc/orders_bloc.dart';
 import '../../data/models/order_model.dart';
 
@@ -46,6 +47,33 @@ class _OrdersViewState extends State<OrdersView> {
       appBar: AppBar(
         title: const Text('Orders', style: TextStyle(fontWeight: FontWeight.bold)),
         actions: [
+          ValueListenableBuilder<bool>(
+            valueListenable: getIt<SyncManager>().isSyncingNotifier,
+            builder: (context, isSyncing, _) {
+              if (isSyncing) {
+                return const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 12),
+                  child: Center(
+                    child: SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.primaryPlum),
+                    ),
+                  ),
+                );
+              }
+              return IconButton(
+                icon: const Icon(Icons.sync_rounded, color: AppColors.primaryPlum),
+                tooltip: 'Sync Now',
+                onPressed: () async {
+                  await getIt<SyncManager>().syncNow();
+                  if (context.mounted) {
+                    context.read<OrdersBloc>().add(LoadOrders(status: _selectedStatus));
+                  }
+                },
+              );
+            },
+          ),
           IconButton(
             icon: const Icon(Icons.document_scanner_rounded, color: AppColors.primaryPlum),
             onPressed: () => context.push('/scan-order'),
@@ -219,20 +247,50 @@ class _OrdersViewState extends State<OrdersView> {
                       color: AppColors.secondaryOrchid,
                     ),
                   ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: statusColor.withValues(alpha: 0.12),
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Text(
-                      order.status,
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w700,
-                        color: statusColor,
+                  Row(
+                    children: [
+                      if (order.syncStatus == 'pending_sync') ...[
+                        Container(
+                          margin: const EdgeInsets.only(right: 6),
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: AppColors.warningAmber.withValues(alpha: 0.15),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: AppColors.warningAmber.withValues(alpha: 0.5)),
+                          ),
+                          child: const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.cloud_upload_outlined, size: 12, color: AppColors.warningAmber),
+                              SizedBox(width: 4),
+                              Text(
+                                'Pending Sync',
+                                style: TextStyle(
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.bold,
+                                  color: AppColors.warningAmber,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: statusColor.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          order.status,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                            color: statusColor,
+                          ),
+                        ),
                       ),
-                    ),
+                    ],
                   ),
                 ],
               ),

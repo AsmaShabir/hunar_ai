@@ -24,15 +24,10 @@ def override_get_db():
 app.dependency_overrides[get_db] = override_get_db
 client = TestClient(app)
 
-@pytest.fixture(autouse=True)
-def reset_db():
-    Base.metadata.create_all(bind=test_engine)
-    db = TestingSessionLocal()
-    seed_demo_data(db, reset=True)
-    db.close()
+@pytest.fixture(scope="module", autouse=True)
+def setup_test_data():
+    seed_demo_data("default_business", reset=False)
     yield
-    # Cleanup tables after tests
-    Base.metadata.drop_all(bind=test_engine)
 
 def test_health_check():
     response = client.get("/health")
@@ -68,18 +63,23 @@ def test_pricing_calculator_accuracy():
     assert result.actual_margin_percent > 40.0
 
 def test_record_payment_and_overpayment_protection():
-    db = TestingSessionLocal()
-    order = db.query(Order).filter(Order.status != "Cancelled").first()
-    paid_so_far = sum(p.amount for p in order.payments if not p.reversal_reference)
-    remaining = order.total_amount - paid_so_far
+    resp_orders = client.get("/orders")
+    assert resp_orders.status_code == 200
+    orders = resp_orders.json()
+    order = next((o for o in orders if o.get("status") != "Cancelled"), None)
+    assert order is not None
+    order_id = order["id"]
+    total_amount = float(order["total_amount"])
+    paid_amount = float(order.get("paid_amount", 0.0))
+    remaining = total_amount - paid_amount
 
     # Valid partial payment
     if remaining >= 100.0:
         resp = client.post("/finance/payments", json={
-            "order_id": order.id,
+            "order_id": order_id,
             "amount": 50.0,
             "method": "Cash",
-            "reference": f"TEST-{order.id}-1",
+            "reference": f"TEST-{order_id}-1",
             "notes": "Test partial payment"
         })
         assert resp.status_code == 200
@@ -87,14 +87,13 @@ def test_record_payment_and_overpayment_protection():
         assert data["amount"] == 50.0
 
     # Overpayment attempt should fail
-    excessive_amount = order.total_amount + 10000.0
+    excessive_amount = total_amount + 10000.0
     resp_over = client.post("/finance/payments", json={
-        "order_id": order.id,
+        "order_id": order_id,
         "amount": excessive_amount,
         "method": "Cash"
     })
     assert resp_over.status_code == 400
-    db.close()
 
 def test_signature_agent_chat_and_action_approval():
     # Signature Hackathon User message 1: "Ayesha ne 2000 advance diya hai"

@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:go_router/go_router.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../../../../core/constants/app_colors.dart';
 import '../../../../core/widgets/hunar_logo.dart';
 import '../../../../core/widgets/app_toast.dart';
@@ -21,6 +23,42 @@ class _ProfilePageState extends State<ProfilePage> {
   String _businessType = 'Home Business';
   int _dailyCapacity = 5;
   double _defaultMargin = 40.0;
+  String _workingHours = '09:00 - 18:00';
+  String _workingDays = 'Mon,Tue,Wed,Thu,Fri,Sat,Sun';
+
+  static const List<String> _allDays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
+  String get _workingHoursDisplay {
+    // Convert "09:00 - 18:00" to "09:00 AM – 06:00 PM"
+    try {
+      final parts = _workingHours.split(' - ');
+      if (parts.length == 2) {
+        return '${_formatTime(parts[0].trim())} – ${_formatTime(parts[1].trim())}';
+      }
+    } catch (_) {}
+    return _workingHours;
+  }
+
+  String _formatTime(String t) {
+    final parts = t.split(':');
+    if (parts.length < 2) return t;
+    int hour = int.tryParse(parts[0]) ?? 0;
+    final minute = parts[1];
+    final period = hour >= 12 ? 'PM' : 'AM';
+    if (hour == 0) {
+      hour = 12;
+    } else if (hour > 12) {
+      hour -= 12;
+    }
+    return '${hour.toString().padLeft(2, '0')}:$minute $period';
+  }
+
+  String get _workingDaysDisplay {
+    final days = _workingDays.split(',').map((d) => d.trim()).toList();
+    if (days.length == 7) return 'Mon – Sun';
+    if (days.length == 5 && !days.contains('Sat') && !days.contains('Sun')) return 'Mon – Fri';
+    return days.join(', ');
+  }
 
   @override
   void initState() {
@@ -40,13 +78,13 @@ class _ProfilePageState extends State<ProfilePage> {
           _businessType = res.data['business_type'] ?? 'Home Business';
           _dailyCapacity = res.data['daily_capacity'] ?? 5;
           _defaultMargin = (res.data['default_margin'] as num?)?.toDouble() ?? 40.0;
+          _workingHours = res.data['working_hours'] ?? '09:00 - 18:00';
+          _workingDays = res.data['working_days'] ?? 'Mon,Tue,Wed,Thu,Fri,Sat,Sun';
           _isLoading = false;
         });
       }
     } catch (_) {
-      if (mounted) {
-        setState(() => _isLoading = false);
-      }
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
@@ -83,9 +121,35 @@ class _ProfilePageState extends State<ProfilePage> {
           context.go('/dashboard');
         }
       } catch (e) {
-        if (context.mounted) {
-          AppToast.showError(context, e);
-        }
+        if (context.mounted) AppToast.showError(context, e);
+      }
+    }
+  }
+
+  Future<void> _signOut(BuildContext context) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Sign Out?'),
+        content: const Text('You will be taken back to the login screen.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Sign Out'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed == true && context.mounted) {
+      try {
+        await FirebaseAuth.instance.signOut();
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setBool('hunar_guest_session', false);
+        if (context.mounted) context.go('/auth');
+      } catch (e) {
+        if (context.mounted) AppToast.showError(context, e);
       }
     }
   }
@@ -175,21 +239,234 @@ class _ProfilePageState extends State<ProfilePage> {
                                 Navigator.pop(ctx);
                                 AppToast.showSuccess(
                                   context,
-                                  'Business profile updated in database!',
+                                  'Business profile updated!',
                                   title: 'Profile Updated',
                                 );
                                 _fetchProfile();
                               }
                             } catch (e) {
                               setModalState(() => isSaving = false);
-                              if (context.mounted) {
-                                AppToast.showError(context, e);
-                              }
+                              if (context.mounted) AppToast.showError(context, e);
                             }
                           },
                     child: isSaving
-                        ? const SizedBox(height: 20, width: 20, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
-                        : const Text('Save Profile to SQLite'),
+                        ? const SizedBox(
+                            height: 20,
+                            width: 20,
+                            child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
+                          )
+                        : const Text('Save Profile'),
+                  ),
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  void _showWorkingHoursDialog(BuildContext context) {
+    // Parse current saved values
+    final hourParts = _workingHours.split(' - ');
+    String openTime = hourParts.isNotEmpty ? hourParts[0].trim() : '09:00';
+    String closeTime = hourParts.length > 1 ? hourParts[1].trim() : '18:00';
+
+    final selectedDays = Set<String>.from(
+      _workingDays.split(',').map((d) => d.trim()).where((d) => d.isNotEmpty),
+    );
+
+    // Available time options
+    final times = [
+      '06:00', '07:00', '08:00', '09:00', '10:00', '11:00', '12:00',
+      '13:00', '14:00', '15:00', '16:00', '17:00', '18:00', '19:00',
+      '20:00', '21:00', '22:00', '23:00',
+    ];
+
+    bool isSaving = false;
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (ctx, setModal) {
+            return Padding(
+              padding: EdgeInsets.only(
+                left: 24,
+                right: 24,
+                top: 24,
+                bottom: MediaQuery.of(ctx).viewInsets.bottom + 32,
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Kitchen / Shop Working Hours',
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                  ),
+                  const SizedBox(height: 4),
+                  const Text(
+                    'Set when your kitchen or shop is open for orders.',
+                    style: TextStyle(fontSize: 13, color: AppColors.textSecondary),
+                  ),
+                  const SizedBox(height: 20),
+
+                  // Open / Close time row
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text('Opens at', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.textSecondary)),
+                            const SizedBox(height: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                              decoration: BoxDecoration(
+                                border: Border.all(color: AppColors.border),
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: DropdownButton<String>(
+                                value: openTime,
+                                isExpanded: true,
+                                underline: const SizedBox(),
+                                items: times.map((t) => DropdownMenuItem(
+                                  value: t,
+                                  child: Text(_formatTime(t)),
+                                )).toList(),
+                                onChanged: (val) {
+                                  if (val != null) setModal(() => openTime = val);
+                                },
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      const Padding(
+                        padding: EdgeInsets.only(top: 20),
+                        child: Text('–', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: AppColors.textSecondary)),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text('Closes at', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.textSecondary)),
+                            const SizedBox(height: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                              decoration: BoxDecoration(
+                                border: Border.all(color: AppColors.border),
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: DropdownButton<String>(
+                                value: closeTime,
+                                isExpanded: true,
+                                underline: const SizedBox(),
+                                items: times.map((t) => DropdownMenuItem(
+                                  value: t,
+                                  child: Text(_formatTime(t)),
+                                )).toList(),
+                                onChanged: (val) {
+                                  if (val != null) setModal(() => closeTime = val);
+                                },
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 20),
+
+                  // Working days
+                  const Text('Working Days', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.textSecondary)),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    children: _allDays.map((day) {
+                      final selected = selectedDays.contains(day);
+                      return GestureDetector(
+                        onTap: () {
+                          setModal(() {
+                            if (selected) {
+                              selectedDays.remove(day);
+                            } else {
+                              selectedDays.add(day);
+                            }
+                          });
+                        },
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 180),
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                          decoration: BoxDecoration(
+                            color: selected ? AppColors.primaryPlum : Colors.white,
+                            borderRadius: BorderRadius.circular(20),
+                            border: Border.all(
+                              color: selected ? AppColors.primaryPlum : AppColors.border,
+                            ),
+                          ),
+                          child: Text(
+                            day,
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              color: selected ? Colors.white : AppColors.textSecondary,
+                            ),
+                          ),
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                  const SizedBox(height: 24),
+
+                  ElevatedButton(
+                    onPressed: isSaving
+                        ? null
+                        : () async {
+                            if (selectedDays.isEmpty) {
+                              AppToast.showError(ctx, 'Please select at least one working day.');
+                              return;
+                            }
+                            setModal(() => isSaving = true);
+                            try {
+                              final hoursStr = '$openTime - $closeTime';
+                              final daysStr = _allDays.where((d) => selectedDays.contains(d)).join(',');
+                              final client = getIt<ApiClient>();
+                              await client.put('/business/profile', data: {
+                                'working_hours': hoursStr,
+                                'working_days': daysStr,
+                              });
+                              if (context.mounted) {
+                                Navigator.pop(ctx);
+                                setState(() {
+                                  _workingHours = hoursStr;
+                                  _workingDays = daysStr;
+                                });
+                                AppToast.showSuccess(
+                                  context,
+                                  'Working hours updated!',
+                                  title: 'Hours Saved',
+                                );
+                              }
+                            } catch (e) {
+                              setModal(() => isSaving = false);
+                              if (context.mounted) AppToast.showError(context, e);
+                            }
+                          },
+                    child: isSaving
+                        ? const SizedBox(
+                            height: 20,
+                            width: 20,
+                            child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
+                          )
+                        : const Text('Save Hours'),
                   ),
                 ],
               ),
@@ -202,6 +479,9 @@ class _ProfilePageState extends State<ProfilePage> {
 
   @override
   Widget build(BuildContext context) {
+    final currentUser = FirebaseAuth.instance.currentUser;
+    final isLoggedIn = currentUser != null;
+
     return Scaffold(
       backgroundColor: AppColors.backgroundCream,
       appBar: AppBar(
@@ -234,6 +514,13 @@ class _ProfilePageState extends State<ProfilePage> {
                           '$_ownerName • $_businessType ($_city)',
                           style: const TextStyle(fontSize: 13, color: AppColors.textSecondary),
                         ),
+                        if (isLoggedIn && currentUser.email != null) ...[
+                          const SizedBox(height: 4),
+                          Text(
+                            currentUser.email!,
+                            style: const TextStyle(fontSize: 12, color: AppColors.textMuted),
+                          ),
+                        ],
                         const SizedBox(height: 14),
                         Text(
                           'Daily Capacity: $_dailyCapacity orders/day  •  Target Margin: ${_defaultMargin.toInt()}%',
@@ -276,9 +563,9 @@ class _ProfilePageState extends State<ProfilePage> {
                         ListTile(
                           leading: const Icon(Icons.access_time_rounded, color: AppColors.secondaryOrchid),
                           title: const Text('Kitchen / Shop Working Hours'),
-                          subtitle: const Text('09:00 AM – 06:00 PM (Mon – Sun)'),
+                          subtitle: Text('$_workingHoursDisplay ($_workingDaysDisplay)'),
                           trailing: const Icon(Icons.arrow_forward_ios_rounded, size: 14, color: AppColors.textMuted),
-                          onTap: () {},
+                          onTap: () => _showWorkingHoursDialog(context),
                         ),
                         const Divider(height: 1),
                         ListTile(
@@ -296,6 +583,15 @@ class _ProfilePageState extends State<ProfilePage> {
                           trailing: const Icon(Icons.arrow_forward_ios_rounded, size: 14, color: AppColors.textMuted),
                           onTap: () => _clearWorkspace(context),
                         ),
+                        if (isLoggedIn) ...[
+                          const Divider(height: 1),
+                          ListTile(
+                            leading: const Icon(Icons.logout_rounded, color: AppColors.textSecondary),
+                            title: const Text('Sign Out'),
+                            subtitle: Text(currentUser.email ?? ''),
+                            onTap: () => _signOut(context),
+                          ),
+                        ],
                       ],
                     ),
                   ),
@@ -318,6 +614,7 @@ class _ProfilePageState extends State<ProfilePage> {
                       ],
                     ),
                   ),
+                  const SizedBox(height: 16),
                 ],
               ),
             ),

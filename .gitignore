@@ -16,6 +16,10 @@ migrate_working_dir/
 backend/venv/
 backend/.env
 backend/*.db
+backend/*.db.backup
+*serviceAccount*.json
+*serviceaccount*.json
+*credentials*.json
 backend/uploads/*
 !backend/uploads/.gitkeep
 __pycache__/

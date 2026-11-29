@@ -33,4 +33,7 @@ class ApiEndpoints {
 
   static const String schedule = '/schedule';
   static const String notifications = '/notifications';
+
+  static const String syncPush = '/sync/push';
+  static const String syncPull = '/sync/pull';
 }

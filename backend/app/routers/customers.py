@@ -1,63 +1,105 @@
-from typing import List, Optional
+from typing import List, Optional, Any
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.orm import Session
-from app.database import get_db
-from app.models import Customer, Order, Payment
+from app.firebase import get_current_business_id
+from app.firestore_db import FirestoreDB, utcnow_iso
 from app.schemas import CustomerResponse, CustomerCreate, CustomerUpdate
 
 router = APIRouter(prefix="/customers", tags=["Customers"])
 
-def _build_customer_response(c: Customer) -> CustomerResponse:
-    orders = c.orders or []
-    total_spent = sum(o.total_amount for o in orders if o.status != "Cancelled")
-    total_paid = 0.0
-    for o in orders:
-        if o.status != "Cancelled":
-            total_paid += sum(p.amount for p in o.payments if not p.reversal_reference)
+def _format_customer(c: dict, all_orders: List[dict]) -> dict:
+    raw_id = c.get("id", 1)
+    num_id = raw_id if isinstance(raw_id, int) else (int(raw_id) if str(raw_id).isdigit() else abs(hash(str(raw_id))) % 1000000)
+
+    # Calculate spent & balance across customer's orders
+    c_orders = [o for o in all_orders if str(o.get("customer_id")) == str(c.get("id")) or o.get("customer_name") == c.get("name")]
+    total_spent = sum(float(o.get("total_amount", 0.0)) for o in c_orders if o.get("status") != "Cancelled")
+    total_paid = sum(float(o.get("paid_amount", 0.0)) for o in c_orders if o.get("status") != "Cancelled")
     balance = max(0.0, total_spent - total_paid)
 
-    return CustomerResponse(
-        id=c.id,
-        name=c.name,
-        phone_optional=c.phone_optional,
-        notes=c.notes,
-        total_orders=len(orders),
-        total_spent=total_spent,
-        outstanding_balance=balance,
-        created_at=c.created_at
-    )
+    return {
+        "id": num_id,
+        "name": c.get("name", "Customer"),
+        "phone_optional": c.get("phone_optional"),
+        "notes": c.get("notes"),
+        "total_orders": len(c_orders),
+        "total_spent": total_spent,
+        "outstanding_balance": balance,
+        "created_at": c.get("created_at", utcnow_iso())
+    }
 
 @router.get("", response_model=List[CustomerResponse])
-def get_customers(search: Optional[str] = None, db: Session = Depends(get_db)):
-    query = db.query(Customer)
-    if search:
-        s = f"%{search}%"
-        query = query.filter((Customer.name.ilike(s)) | (Customer.phone_optional.ilike(s)))
-    customers = query.order_by(Customer.name.asc()).all()
-    return [_build_customer_response(c) for c in customers]
+def get_customers(
+    search: Optional[str] = None,
+    business_id: str = Depends(get_current_business_id)
+):
+    customers = FirestoreDB.list_documents(business_id, "customers")
+    orders = FirestoreDB.list_documents(business_id, "orders")
+
+    results = []
+    for c in customers:
+        if search:
+            s_lower = search.lower()
+            name_match = s_lower in c.get("name", "").lower()
+            phone_match = s_lower in (c.get("phone_optional") or "").lower()
+            if not (name_match or phone_match):
+                continue
+        results.append(_format_customer(c, orders))
+
+    results.sort(key=lambda x: str(x.get("name", "")))
+    return results
 
 @router.post("", response_model=CustomerResponse)
-def create_customer(req: CustomerCreate, db: Session = Depends(get_db)):
-    c = Customer(name=req.name, phone_optional=req.phone_optional, notes=req.notes)
-    db.add(c)
-    db.commit()
-    db.refresh(c)
-    return _build_customer_response(c)
+def create_customer(
+    req: CustomerCreate,
+    business_id: str = Depends(get_current_business_id)
+):
+    existing = FirestoreDB.list_documents(business_id, "customers")
+    new_id = len(existing) + 1
+    data = {
+        "id": new_id,
+        "name": req.name,
+        "phone_optional": req.phone_optional,
+        "notes": req.notes,
+        "created_at": utcnow_iso()
+    }
+    FirestoreDB.save_document(business_id, "customers", str(new_id), data)
+    return _format_customer(data, [])
 
 @router.get("/{customer_id}", response_model=CustomerResponse)
-def get_customer(customer_id: int, db: Session = Depends(get_db)):
-    c = db.query(Customer).filter(Customer.id == customer_id).first()
-    if not c:
-        raise HTTPException(status_code=404, detail="Customer not found")
-    return _build_customer_response(c)
+def get_customer(
+    customer_id: Any,
+    business_id: str = Depends(get_current_business_id)
+):
+    customers = FirestoreDB.list_documents(business_id, "customers")
+    orders = FirestoreDB.list_documents(business_id, "orders")
+    for c in customers:
+        fmt = _format_customer(c, orders)
+        if str(fmt["id"]) == str(customer_id) or str(c.get("id")) == str(customer_id):
+            return fmt
+    raise HTTPException(status_code=404, detail="Customer not found")
 
 @router.patch("/{customer_id}", response_model=CustomerResponse)
-def update_customer(customer_id: int, req: CustomerUpdate, db: Session = Depends(get_db)):
-    c = db.query(Customer).filter(Customer.id == customer_id).first()
-    if not c:
+def update_customer(
+    customer_id: Any,
+    req: CustomerUpdate,
+    business_id: str = Depends(get_current_business_id)
+):
+    customers = FirestoreDB.list_documents(business_id, "customers")
+    orders = FirestoreDB.list_documents(business_id, "orders")
+    target = None
+    target_id = None
+    for c in customers:
+        fmt = _format_customer(c, orders)
+        if str(fmt["id"]) == str(customer_id) or str(c.get("id")) == str(customer_id):
+            target = c
+            target_id = c.get("id")
+            break
+
+    if not target:
         raise HTTPException(status_code=404, detail="Customer not found")
+
     for k, v in req.model_dump(exclude_unset=True).items():
-        setattr(c, k, v)
-    db.commit()
-    db.refresh(c)
-    return _build_customer_response(c)
+        target[k] = v
+
+    FirestoreDB.save_document(business_id, "customers", str(target_id), target)
+    return _format_customer(target, orders)

@@ -4,6 +4,8 @@ import 'package:go_router/go_router.dart';
 import '../../../../core/constants/app_colors.dart';
 import '../../../../core/utils/formatters.dart';
 import '../../../../injection/service_locator.dart';
+import '../../../../core/network/connectivity_service.dart';
+import '../../../../core/widgets/app_toast.dart';
 import '../bloc/assistant_bloc.dart';
 import '../../data/models/chat_message.dart';
 
@@ -44,6 +46,15 @@ class _AssistantViewState extends State<AssistantView> {
 
   void _sendMessage(String text) {
     if (text.trim().isEmpty) return;
+    final isOnline = getIt<ConnectivityService>().isOnline;
+    if (!isOnline) {
+      AppToast.showInfo(
+        context,
+        'Hunar AI assistant requires an internet connection. Offline business management (orders, inventory, customers) remains fully functional.',
+        title: 'Offline Mode',
+      );
+      return;
+    }
     context.read<AssistantBloc>().add(SendAssistantMessage(text: text.trim()));
     _textController.clear();
     _scrollToBottom();

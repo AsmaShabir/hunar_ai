@@ -7,8 +7,7 @@ import '../../../../core/utils/formatters.dart';
 import '../../../../core/widgets/app_toast.dart';
 import '../../../../injection/service_locator.dart';
 import '../../../assistant/data/repositories/assistant_repository.dart';
-import '../../../../core/network/api_endpoints.dart';
-import '../../../../core/network/api_client.dart';
+import '../../data/repositories/orders_repository.dart';
 
 class SmartScannerPage extends StatefulWidget {
   const SmartScannerPage({super.key});
@@ -97,29 +96,44 @@ class _SmartScannerPageState extends State<SmartScannerPage> {
       }
 
       if (!handled) {
-        final client = getIt<ApiClient>();
+        final ordersRepo = getIt<OrdersRepository>();
         final deadline = DateTime.tryParse(_extractedData!['deadline']?.toString() ?? '') ??
             DateTime.now().add(const Duration(days: 2));
 
-        await client.post(
-          ApiEndpoints.orders,
-          data: {
-            'customer_name': _extractedData!['customer_name'] ?? 'Direct Customer',
-            'deadline': deadline.toIso8601String(),
-            'items': [
-              {
-                'product_id': 1,
-                'quantity': (_extractedData!['quantity'] as num?)?.toDouble() ?? 1.0,
-                'unit_price': (_extractedData!['total_price'] as num?)?.toDouble() ?? 3000.0,
-                'estimated_unit_cost': (_extractedData!['cost_estimate'] as num?)?.toDouble() ?? 1500.0,
-                'notes': _extractedData!['customization'] ?? 'Custom order',
-              }
-            ],
-            'customization': _extractedData!['customization'],
-            'delivery_method': 'Pickup',
-            'advance_payment': (_extractedData!['advance_payment'] as num?)?.toDouble() ?? 0.0,
-          },
+        final createdOrder = await ordersRepo.createOrder(
+          customerName: _extractedData!['customer_name'] ?? 'Direct Customer',
+          deadline: deadline,
+          items: [
+            {
+              'product_id': 1,
+              'quantity': (_extractedData!['quantity'] as num?)?.toDouble() ?? 1.0,
+              'unit_price': (_extractedData!['total_price'] as num?)?.toDouble() ?? 3000.0,
+              'estimated_unit_cost': (_extractedData!['cost_estimate'] as num?)?.toDouble() ?? 1500.0,
+              'notes': _extractedData!['customization'] ?? 'Custom order',
+            }
+          ],
+          customization: _extractedData!['customization'],
+          deliveryMethod: 'Pickup',
+          advancePayment: (_extractedData!['advance_payment'] as num?)?.toDouble() ?? 0.0,
         );
+
+        if (mounted) {
+          if (createdOrder.syncStatus == 'pending_sync') {
+            AppToast.showInfo(
+              context,
+              'Offline: Order draft saved locally in SQLite! It will sync automatically when online.',
+              title: 'Draft Saved Offline',
+            );
+          } else {
+            AppToast.showSuccess(
+              context,
+              'Order confirmed and saved to database! Materials reserved.',
+              title: 'Order Confirmed',
+            );
+          }
+          context.go('/orders');
+        }
+        return;
       }
 
       if (mounted) {

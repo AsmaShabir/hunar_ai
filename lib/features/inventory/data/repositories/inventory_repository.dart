@@ -10,49 +10,45 @@ class InventoryRepository {
   InventoryRepository({required this.apiClient});
 
   Future<List<InventoryItemModel>> getInventory({bool lowStockOnly = false}) async {
-    // 1. Load from SQLite cache first
-    final cached = await localDb.getCachedInventory();
-    List<InventoryItemModel> localList = [];
-    if (cached.isNotEmpty) {
-      localList = cached.map((r) => InventoryItemModel.fromJson(r)).toList();
-      if (lowStockOnly) {
-        localList = localList.where((i) => i.isLowStock).toList();
-      }
+    // 1. What is cached locally (an unreadable cache counts as empty)
+    final cached = await readCacheQuietly(localDb.getCachedInventory);
+    List<InventoryItemModel> localList = cached.map((r) => InventoryItemModel.fromJson(r)).toList();
+    if (lowStockOnly) {
+      localList = localList.where((i) => i.isLowStock).toList();
     }
 
-    // 2. Fetch latest if online
+    // 2. Fetch the latest from the server; fall back to the cache only when that fails
+    final List<Map<String, dynamic>> serverList;
     try {
       final response = await apiClient.get(
         ApiEndpoints.inventory,
         queryParameters: {'low_stock_only': lowStockOnly},
       );
-      final serverList = (response.data as List)
-          .map((e) => Map<String, dynamic>.from(e))
-          .toList();
-
-      final rowsToCache = serverList.map((i) {
-        return {
-          'id': i['id']?.toString() ?? '',
-          'name': i['name'] ?? '',
-          'unit': i['unit'] ?? 'kg',
-          'quantity': (i['quantity'] as num?)?.toDouble() ?? 0.0,
-          'reserved_quantity': (i['reserved_quantity'] as num?)?.toDouble() ?? 0.0,
-          'cost_per_unit': (i['cost_per_unit'] as num?)?.toDouble() ?? 0.0,
-          'low_stock_threshold': (i['low_stock_threshold'] as num?)?.toDouble() ?? 0.0,
-          'available_unreserved': (i['available_unreserved'] as num?)?.toDouble() ?? 0.0,
-          'sync_status': 'synced',
-          'updated_at': i['updated_at'] ?? DateTime.now().toUtc().toIso8601String(),
-        };
-      }).toList();
-
-      await localDb.upsertInventoryBatch(rowsToCache);
-      return serverList.map((e) => InventoryItemModel.fromJson(e)).toList();
+      serverList = (response.data as List).map((e) => Map<String, dynamic>.from(e)).toList();
     } catch (_) {
       if (localList.isNotEmpty) {
         return localList;
       }
       rethrow;
     }
+
+    // 3. Refresh the cache; this can never fail the load
+    final rowsToCache = serverList.map((i) {
+      return {
+        'id': i['id']?.toString() ?? '',
+        'name': i['name'] ?? '',
+        'unit': i['unit'] ?? 'kg',
+        'quantity': (i['quantity'] as num?)?.toDouble() ?? 0.0,
+        'reserved_quantity': (i['reserved_quantity'] as num?)?.toDouble() ?? 0.0,
+        'cost_per_unit': (i['cost_per_unit'] as num?)?.toDouble() ?? 0.0,
+        'low_stock_threshold': (i['low_stock_threshold'] as num?)?.toDouble() ?? 0.0,
+        'available_unreserved': (i['available_unreserved'] as num?)?.toDouble() ?? 0.0,
+        'sync_status': 'synced',
+        'updated_at': i['updated_at'] ?? DateTime.now().toUtc().toIso8601String(),
+      };
+    }).toList();
+    await cacheQuietly(() => localDb.upsertInventoryBatch(rowsToCache));
+    return serverList.map((e) => InventoryItemModel.fromJson(e)).toList();
   }
 
   Future<void> addInventoryItem({

@@ -11,13 +11,16 @@ class DashboardRepository {
 
   Future<DashboardData> getDashboardData() async {
     // 1. Check local SQLite cache first
-    final cached = await localDb.getDashboardCache('summary');
+    Map<String, dynamic>? cached;
+    try {
+      cached = await localDb.getDashboardCache('summary');
+    } catch (_) {}
 
     // 2. Try online fetch
     try {
       final response = await apiClient.get(ApiEndpoints.dashboard);
       if (response.data is Map<String, dynamic>) {
-        await localDb.setDashboardCache('summary', response.data);
+        await cacheQuietly(() => localDb.setDashboardCache('summary', response.data));
         return DashboardData.fromJson(response.data);
       }
     } catch (_) {

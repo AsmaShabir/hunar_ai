@@ -55,6 +55,7 @@ class DatabaseTables {
       estimated_cost REAL,
       production_minutes INTEGER,
       materials_json TEXT,
+      sync_status TEXT DEFAULT 'synced',
       updated_at TEXT
     )
   ''';
@@ -69,6 +70,7 @@ class DatabaseTables {
       cost_per_unit REAL,
       low_stock_threshold REAL,
       available_unreserved REAL,
+      sync_status TEXT DEFAULT 'synced',
       updated_at TEXT
     )
   ''';

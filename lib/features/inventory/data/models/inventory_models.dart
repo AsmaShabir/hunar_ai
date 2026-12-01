@@ -29,6 +29,8 @@ class InventoryItemModel {
       parsedId = int.tryParse(json['id'].toString()) ?? json['id'].hashCode;
     }
 
+    final available = (json['available_unreserved'] as num?)?.toDouble() ?? 0.0;
+    final threshold = (json['low_stock_threshold'] as num?)?.toDouble() ?? 0.0;
     return InventoryItemModel(
       id: parsedId,
       name: json['name'] ?? '',
@@ -36,9 +38,10 @@ class InventoryItemModel {
       quantity: (json['quantity'] as num?)?.toDouble() ?? 0.0,
       reservedQuantity: (json['reserved_quantity'] as num?)?.toDouble() ?? 0.0,
       costPerUnit: (json['cost_per_unit'] as num?)?.toDouble() ?? 0.0,
-      lowStockThreshold: (json['low_stock_threshold'] as num?)?.toDouble() ?? 0.0,
-      availableUnreserved: (json['available_unreserved'] as num?)?.toDouble() ?? 0.0,
-      isLowStock: json['is_low_stock'] ?? false,
+      lowStockThreshold: threshold,
+      availableUnreserved: available,
+      // cached rows do not store the flag, so derive it the same way the server does
+      isLowStock: json['is_low_stock'] ?? (available <= threshold),
     );
   }
 }

@@ -11,18 +11,16 @@ class CustomersRepository {
 
   Future<List<CustomerModel>> getCustomers({String? search}) async {
     // 1. Load from local SQLite cache first
-    final cached = await localDb.getCachedCustomers();
-    List<CustomerModel> localList = [];
-    if (cached.isNotEmpty) {
-      localList = cached.map((r) => CustomerModel.fromJson(r)).toList();
-      if (search != null && search.isNotEmpty) {
-        localList = localList
-            .where((c) => c.name.toLowerCase().contains(search.toLowerCase()))
-            .toList();
-      }
+    final cached = await readCacheQuietly(localDb.getCachedCustomers);
+    List<CustomerModel> localList = cached.map((r) => CustomerModel.fromJson(r)).toList();
+    if (search != null && search.isNotEmpty) {
+      localList = localList
+          .where((c) => c.name.toLowerCase().contains(search.toLowerCase()))
+          .toList();
     }
 
-    // 2. Fetch latest from API if online
+    // 2. Fetch the latest from the server; fall back to the cache only when that fails
+    final List<Map<String, dynamic>> serverList;
     try {
       final Map<String, dynamic> params = {};
       if (search != null && search.isNotEmpty) {
@@ -32,35 +30,30 @@ class CustomersRepository {
         ApiEndpoints.customers,
         queryParameters: params,
       );
-
-      final serverList = (response.data as List)
-          .map((e) => Map<String, dynamic>.from(e))
-          .toList();
-
-      // Cache into SQLite
-      final rowsToCache = serverList.map((c) {
-        return {
-          'id': c['id']?.toString() ?? '',
-          'name': c['name'] ?? '',
-          'phone': c['phone_optional'] ?? c['phone'],
-          'notes': c['notes'],
-          'total_orders': c['total_orders'] ?? 0,
-          'total_spent': (c['total_spent'] as num?)?.toDouble() ?? 0.0,
-          'outstanding_balance': (c['outstanding_balance'] as num?)?.toDouble() ?? 0.0,
-          'sync_status': 'synced',
-          'updated_at': c['updated_at'] ?? DateTime.now().toUtc().toIso8601String(),
-        };
-      }).toList();
-
-      await localDb.upsertCustomersBatch(rowsToCache);
-      return serverList.map((e) => CustomerModel.fromJson(e)).toList();
+      serverList = (response.data as List).map((e) => Map<String, dynamic>.from(e)).toList();
     } catch (_) {
-      // Return cached list if offline
       if (localList.isNotEmpty) {
         return localList;
       }
       rethrow;
     }
+
+    // 3. Refresh the cache; this can never fail the load
+    final rowsToCache = serverList.map((c) {
+      return {
+        'id': c['id']?.toString() ?? '',
+        'name': c['name'] ?? '',
+        'phone': c['phone_optional'] ?? c['phone'],
+        'notes': c['notes'],
+        'total_orders': c['total_orders'] ?? 0,
+        'total_spent': (c['total_spent'] as num?)?.toDouble() ?? 0.0,
+        'outstanding_balance': (c['outstanding_balance'] as num?)?.toDouble() ?? 0.0,
+        'sync_status': 'synced',
+        'updated_at': c['updated_at'] ?? DateTime.now().toUtc().toIso8601String(),
+      };
+    }).toList();
+    await cacheQuietly(() => localDb.upsertCustomersBatch(rowsToCache));
+    return serverList.map((e) => CustomerModel.fromJson(e)).toList();
   }
 
   Future<CustomerModel> createCustomer({
@@ -77,7 +70,7 @@ class CustomersRepository {
       },
     );
     final created = CustomerModel.fromJson(response.data);
-    await localDb.upsertCustomersBatch([
+    await cacheQuietly(() => localDb.upsertCustomersBatch([
       {
         'id': created.id.toString(),
         'name': created.name,
@@ -88,7 +81,7 @@ class CustomersRepository {
         'outstanding_balance': created.outstandingBalance,
         'sync_status': 'synced',
       }
-    ]);
+    ]));
     return created;
   }
 }

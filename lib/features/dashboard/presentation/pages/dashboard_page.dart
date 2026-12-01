@@ -10,6 +10,7 @@ import '../../../../core/widgets/app_toast.dart';
 import '../../../../core/sync/sync_manager.dart';
 import '../../../../injection/service_locator.dart';
 import '../bloc/dashboard_bloc.dart';
+import '../widgets/record_payment_sheet.dart';
 import '../../data/models/dashboard_model.dart';
 import '../../data/repositories/dashboard_repository.dart';
 
@@ -454,7 +455,7 @@ class DashboardView extends StatelessWidget {
                     child: BarChart(
                       BarChartData(
                         alignment: BarChartAlignment.spaceAround,
-                        maxY: 12000,
+                        maxY: _chartMax(data.weeklySales),
                         barTouchData: BarTouchData(enabled: true),
                         titlesData: FlTitlesData(
                           show: true,
@@ -488,13 +489,13 @@ class DashboardView extends StatelessWidget {
                         borderData: FlBorderData(show: false),
                         barGroups: data.weeklySales.asMap().entries.map((entry) {
                           final idx = entry.key;
-                          final sales = (entry.value['sales'] as num?)?.toDouble() ?? 0.0;
+                          final sales = _salesOf(entry.value);
                           final isToday = idx == data.weeklySales.length - 1;
                           return BarChartGroupData(
                             x: idx,
                             barRods: [
                               BarChartRodData(
-                                toY: sales > 0 ? sales : 300,
+                                toY: sales > 0 ? sales : _chartMax(data.weeklySales) * 0.03,
                                 color: isToday ? AppColors.primaryPlum : AppColors.secondaryOrchid.withValues(alpha: 0.35),
                                 width: 18,
                                 borderRadius: BorderRadius.circular(6),
@@ -505,6 +506,14 @@ class DashboardView extends StatelessWidget {
                       ),
                     ),
                   ),
+                  if (data.weeklySales.every((e) => _salesOf(e) == 0))
+                    const Padding(
+                      padding: EdgeInsets.only(top: 10),
+                      child: Text(
+                        'No sales booked in the last 7 days yet.',
+                        style: TextStyle(fontSize: 12.5, color: AppColors.textMuted),
+                      ),
+                    ),
                 ],
               ),
             ),
@@ -680,61 +689,29 @@ class DashboardView extends StatelessWidget {
     );
   }
 
-  void _showRecordPaymentDialog(BuildContext context) {
-    final amountController = TextEditingController();
-    showModalBottomSheet(
+  /// The server sends each day's total as `sales` (older versions used `amount`).
+  double _salesOf(Map<String, dynamic> day) => ((day['sales'] ?? day['amount']) as num?)?.toDouble() ?? 0.0;
+
+  /// Chart height follows the data (with headroom) instead of a fixed Rs. 12,000.
+  double _chartMax(List<Map<String, dynamic>> week) {
+    final top = week.fold<double>(0.0, (m, d) => _salesOf(d) > m ? _salesOf(d) : m);
+    return top > 0 ? top * 1.25 : 1000;
+  }
+
+  Future<void> _showRecordPaymentDialog(BuildContext context) async {
+    final bloc = context.read<DashboardBloc>();
+    final recorded = await showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.white,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
-      builder: (ctx) {
-        return Padding(
-          padding: EdgeInsets.only(
-            left: 24,
-            right: 24,
-            top: 24,
-            bottom: MediaQuery.of(ctx).viewInsets.bottom + 24,
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Record Manual Payment',
-                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 8),
-              const Text(
-                'Bookkeeping entry only. Enter amount received from customer outside the app.',
-                style: TextStyle(fontSize: 13, color: AppColors.textSecondary),
-              ),
-              const SizedBox(height: 20),
-              TextField(
-                controller: amountController,
-                keyboardType: TextInputType.number,
-                decoration: const InputDecoration(
-                  labelText: 'Payment Amount (PKR)',
-                  hintText: 'e.g. 2000',
-                  prefixText: 'Rs. ',
-                ),
-              ),
-              const SizedBox(height: 20),
-              ElevatedButton(
-                onPressed: () {
-                  Navigator.pop(ctx);
-                  final amt = amountController.text.trim();
-                  if (amt.isNotEmpty) {
-                    context.go('/assistant');
-                  }
-                },
-                child: const Text('Open in AI Assistant to Confirm'),
-              ),
-            ],
-          ),
-        );
-      },
+      builder: (ctx) => const RecordPaymentSheet(),
     );
+    if (recorded != null && context.mounted) {
+      AppToast.showSuccess(context, recorded, title: 'Payment recorded');
+      bloc.add(RefreshDashboard());
+    }
   }
 }

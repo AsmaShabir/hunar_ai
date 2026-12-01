@@ -1,7 +1,28 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 import 'database_tables.dart';
+
+/// The local database is an offline cache. Writing to it must never decide whether a server action
+/// "worked" or hide data the server returned, so cache failures are logged and otherwise ignored.
+Future<void> cacheQuietly(Future<void> Function() write) async {
+  try {
+    await write();
+  } catch (e) {
+    debugPrint('Local cache write skipped: $e');
+  }
+}
+
+/// Reads from the cache; an unreadable cache behaves like an empty one.
+Future<List<Map<String, dynamic>>> readCacheQuietly(Future<List<Map<String, dynamic>>> Function() read) async {
+  try {
+    return await read();
+  } catch (e) {
+    debugPrint('Local cache read skipped: $e');
+    return [];
+  }
+}
 
 class LocalDatabase {
   static final LocalDatabase instance = LocalDatabase._init();
@@ -21,9 +42,24 @@ class LocalDatabase {
 
     return await openDatabase(
       path,
-      version: 1,
+      version: 2,
       onCreate: _createDB,
+      onUpgrade: _upgradeDB,
     );
+  }
+
+  /// v2: the products and inventory caches gained `sync_status` (the repositories already write it, so
+  /// databases created before this column existed rejected every cache write).
+  Future<void> _upgradeDB(Database db, int oldVersion, int newVersion) async {
+    if (oldVersion < 2) {
+      for (final table in [DatabaseTables.products, DatabaseTables.inventory]) {
+        try {
+          await db.execute("ALTER TABLE $table ADD COLUMN sync_status TEXT DEFAULT 'synced'");
+        } catch (e) {
+          debugPrint('Migration: $table already has sync_status ($e)');
+        }
+      }
+    }
   }
 
   Future<void> _createDB(Database db, int version) async {

@@ -10,48 +10,44 @@ class ProductsRepository {
   ProductsRepository({required this.apiClient});
 
   Future<List<ProductModel>> getProducts({String? category}) async {
-    // 1. Load from SQLite cache first
-    final cached = await localDb.getCachedProducts();
-    List<ProductModel> localList = [];
-    if (cached.isNotEmpty) {
-      localList = cached.map((r) => ProductModel.fromJson(r)).toList();
-      if (category != null && category != 'All') {
-        localList = localList.where((p) => p.category == category).toList();
-      }
+    // 1. What is cached locally (an unreadable cache counts as empty)
+    final cached = await readCacheQuietly(localDb.getCachedProducts);
+    List<ProductModel> localList = cached.map((r) => ProductModel.fromJson(r)).toList();
+    if (category != null && category != 'All') {
+      localList = localList.where((p) => p.category == category).toList();
     }
 
-    // 2. Fetch latest from API if online
+    // 2. Fetch the latest from the server; fall back to the cache only when that fails
+    final List<Map<String, dynamic>> serverList;
     try {
       final response = await apiClient.get(
         ApiEndpoints.products,
         queryParameters: {if (category != null && category != 'All') 'category': category},
       );
-      final serverList = (response.data as List)
-          .map((e) => Map<String, dynamic>.from(e))
-          .toList();
-
-      final rowsToCache = serverList.map((p) {
-        return {
-          'id': p['id']?.toString() ?? '',
-          'name': p['name'] ?? '',
-          'category': p['category'] ?? 'Cakes',
-          'description': p['description'],
-          'selling_price': (p['selling_price'] as num?)?.toDouble() ?? 0.0,
-          'estimated_cost': (p['estimated_cost'] as num?)?.toDouble() ?? 0.0,
-          'production_minutes': p['production_minutes'] ?? 120,
-          'sync_status': 'synced',
-          'updated_at': p['updated_at'] ?? DateTime.now().toUtc().toIso8601String(),
-        };
-      }).toList();
-
-      await localDb.upsertProductsBatch(rowsToCache);
-      return serverList.map((e) => ProductModel.fromJson(e)).toList();
+      serverList = (response.data as List).map((e) => Map<String, dynamic>.from(e)).toList();
     } catch (_) {
       if (localList.isNotEmpty) {
         return localList;
       }
       rethrow;
     }
+
+    // 3. Refresh the cache; this can never fail the load
+    final rowsToCache = serverList.map((p) {
+      return {
+        'id': p['id']?.toString() ?? '',
+        'name': p['name'] ?? '',
+        'category': p['category'] ?? 'Cakes',
+        'description': p['description'],
+        'selling_price': (p['selling_price'] as num?)?.toDouble() ?? 0.0,
+        'estimated_cost': (p['estimated_cost'] as num?)?.toDouble() ?? 0.0,
+        'production_minutes': p['production_minutes'] ?? 120,
+        'sync_status': 'synced',
+        'updated_at': p['updated_at'] ?? DateTime.now().toUtc().toIso8601String(),
+      };
+    }).toList();
+    await cacheQuietly(() => localDb.upsertProductsBatch(rowsToCache));
+    return serverList.map((e) => ProductModel.fromJson(e)).toList();
   }
 
   /// Adds a catalogue product (no recipe; ingredient tracking needs a recipe, which demo data includes).

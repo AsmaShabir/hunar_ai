@@ -77,3 +77,7 @@ class ApiClient {
     return dio.delete(path);
   }
 }
+
+/// True when the request never got an HTTP answer (no connection / timeout). A server that answered with an
+/// error did receive the request, so saving it as an offline draft would risk a duplicate.
+bool isOfflineError(Object error) => error is DioException && error.response == null;

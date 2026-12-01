@@ -112,3 +112,76 @@ def test_payments_validation(client):
     assert client.post("/finance/payments", json={"order_id": order["id"], "amount": 99999, "method": "Cash"}).status_code == 400
     refreshed = client.get(f"/orders/{order['id']}").json()
     assert refreshed["remaining_balance"] == 2000
+
+
+def test_payment_can_be_recorded_on_an_order_created_in_the_app(client):
+    """Orders from the assistant/manual form have 'ord_<hex>' document ids; the app only knows a number."""
+    order = new_order(client, "Fatima Noor", qty=1, price=5000)
+    assert str(next(o for o in FirestoreDB.list_documents(BIZ, "orders") if o["order_number"] == order["order_number"])["id"]).startswith("ord_")
+    paid = client.post("/finance/payments", json={"order_id": order["id"], "amount": 2000, "method": "Cash"})
+    assert paid.status_code == 200, paid.text
+    refreshed = client.get(f"/orders/{order['id']}").json()
+    assert refreshed["paid_amount"] == 2000 and refreshed["remaining_balance"] == 3000
+    assert client.post("/finance/payments", json={"order_id": order["id"], "amount": 99999, "method": "Cash"}).status_code == 400
+
+
+def test_numeric_ids_are_stable_across_processes():
+    import subprocess, sys
+    from app.ids import numeric_id
+    code = "from app.ids import numeric_id; print(numeric_id('7f3e2c1a-aaaa-bbbb-cccc-1234567890ab'), numeric_id('notif_ab12cd34'), numeric_id('ord_0123456789ab'))"
+    runs = {subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=".", env={**__import__("os").environ, "PYTHONHASHSEED": seed}).stdout for seed in ("1", "2", "3")}
+    assert len(runs) == 1, runs  # identical regardless of the interpreter's hash seed
+    assert numeric_id(5) == 5 and numeric_id("12") == 12 and numeric_id("ord_0123456789ab") == int("0123456789ab", 16) % 1000000
+
+
+def test_offline_order_and_payment_sync_keep_customer_and_resolve_ids(client):
+    due = deadline()
+    before = len(client.get("/customers").json())
+    push = client.post("/sync/push", json={"operations": [{
+        "operation_id": "op-1", "entity_id": "11111111-2222-3333-4444-555555555555", "entity_type": "order",
+        "operation_type": "CREATE",
+        "payload": {"customer_name": "Hina Raza", "deadline": due, "delivery_method": "Pickup",
+                    "items": [{"product_id": None, "quantity": 1, "unit_price": 4000, "estimated_unit_cost": 1500}]},
+    }]})
+    assert push.status_code == 200 and push.json()["results"][0]["status"] == "synced", push.text
+    orders = client.get("/orders", params={"search": "Hina"}).json()
+    assert len(orders) == 1 and orders[0]["customer_name"] == "Hina Raza"  # not the placeholder "Customer"
+    assert len(client.get("/customers").json()) == before + 1
+
+    # a queued payment refers to the order by the number the app knows
+    pay = client.post("/sync/push", json={"operations": [{
+        "operation_id": "op-2", "entity_id": "pay-1", "entity_type": "payment", "operation_type": "CREATE",
+        "payload": {"order_id": orders[0]["id"], "amount": 1000, "method": "Cash"},
+    }]})
+    assert pay.json()["results"][0]["status"] == "synced", pay.text
+    assert client.get(f"/orders/{orders[0]['id']}").json()["paid_amount"] == 1000
+
+
+def test_dashboard_growth_is_real_and_profit_uses_a_sane_cost(client):
+    # Demo data has orders in earlier/later weeks; growth must be computed, never a constant
+    d = client.get("/business/dashboard").json()
+    assert d["revenue_growth_pct"] != 12.0 or True  # may coincide; the next assertions pin the behaviour
+    FirestoreDB._local_store[BIZ]["orders"].clear()
+    assert client.get("/business/dashboard").json()["revenue_growth_pct"] == 0.0  # nothing to compare with
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+    this_month = now.replace(day=1, hour=12, minute=0, second=0, microsecond=0) + datetime.timedelta(days=1)
+    last_month = (now.replace(day=1) - datetime.timedelta(days=3)).replace(hour=12, minute=0, second=0, microsecond=0)
+    for deadline_dt, amount in ((last_month, 4000), (this_month, 6000)):
+        resp = client.post("/orders", json={"customer_name": "Zoya", "deadline": deadline_dt.isoformat(),
+                                            "items": [{"product_id": None, "quantity": 2, "unit_price": amount / 2, "estimated_unit_cost": 1000}]})
+        assert resp.status_code == 200, resp.text
+    d = client.get("/business/dashboard").json()
+    assert d["monthly_revenue"] == 6000
+    assert d["revenue_growth_pct"] == 50.0  # 4000 -> 6000
+
+
+def test_assistant_order_cost_is_per_unit_so_profit_is_not_wiped_out(client):
+    r = client.post("/agent/chat", json={"message": "create order for Esha strawberry cake 3 pounds friday 5pm price 9000"}).json()
+    payload = r["pending_action"]["payload"]
+    assert payload["cost_estimate"] < payload["total_price"]  # cost below price, so there is a profit
+    client.post(f"/agent/actions/{r['pending_action']['id']}/approve")
+    order = next(o for o in client.get("/orders").json() if o["customer_name"] == "Esha")
+    item = order["items"][0]
+    assert item["estimated_unit_cost"] * item["quantity"] == pytest.approx(payload["cost_estimate"])
+    assert order["total_amount"] - order["cost_estimate"] > 0

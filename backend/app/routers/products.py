@@ -1,6 +1,7 @@
 from typing import List, Optional, Any
 from fastapi import APIRouter, Depends, HTTPException
 from app.firebase import get_current_business_id
+from app.ids import numeric_id
 from app.firestore_db import FirestoreDB, utcnow_iso
 from app.schemas import ProductResponse, ProductCreate
 
@@ -8,7 +9,7 @@ router = APIRouter(prefix="/products", tags=["Products"])
 
 def _format_product(p: dict) -> dict:
     raw_id = p.get("id", 1)
-    num_id = raw_id if isinstance(raw_id, int) else (int(raw_id) if str(raw_id).isdigit() else abs(hash(str(raw_id))) % 1000000)
+    num_id = numeric_id(raw_id)
     return {
         "id": num_id,
         "name": p.get("name", "Product"),

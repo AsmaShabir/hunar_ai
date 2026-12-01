@@ -1,7 +1,7 @@
-import zlib
 from typing import List, Optional, Any
 from fastapi import APIRouter, Depends, HTTPException
 from app.firebase import get_current_business_id
+from app.ids import numeric_id
 from app.firestore_db import FirestoreDB, utcnow_iso
 from app.schemas import (
     InventoryItemResponse, InventoryItemCreate, InventoryItemUpdate,
@@ -13,7 +13,7 @@ router = APIRouter(tags=["Inventory"])
 
 def _format_item(i: dict) -> dict:
     raw_id = i.get("id", 1)
-    num_id = raw_id if isinstance(raw_id, int) else (int(raw_id) if str(raw_id).isdigit() else abs(hash(str(raw_id))) % 1000000)
+    num_id = numeric_id(raw_id)
     qty = float(i.get("quantity", 0.0))
     res = float(i.get("reserved_quantity", 0.0))
     avail = max(0.0, qty - res)
@@ -122,19 +122,10 @@ def record_stock_adjustment(
     FirestoreDB.save_document(business_id, "inventory", str(target_id), target)
     return _format_item(target)
 
-def _numeric_id(raw_id: Any) -> int:
-    if isinstance(raw_id, int):
-        return raw_id
-    if str(raw_id).isdigit():
-        return int(raw_id)
-    # Stable across processes (built-in hash() is randomised per process)
-    return zlib.crc32(str(raw_id).encode("utf-8")) % 1000000
-
-
 def _format_shopping_list(l: dict) -> dict:
     title = l.get("title") or l.get("name") or "Shopping List"
     return {
-        "id": _numeric_id(l.get("id", 1)),
+        "id": numeric_id(l.get("id", 1)),
         "name": title,
         "title": title,
         "status": l.get("status", "Pending"),

@@ -408,6 +408,19 @@ class BusinessService:
         return order
 
     @staticmethod
+    def resolve_order_id(business_id: str, order_ref: Any) -> Any:
+        """
+        Map the order id the app uses (a number derived from the document id) back to the stored
+        document id. Orders created by the assistant or manual form are keyed 'ord_<hex>', so
+        looking them up by the app's number directly finds nothing.
+        """
+        from app.ids import numeric_id
+        for o in FirestoreDB.list_documents(business_id, "orders"):
+            if str(o.get("id")) == str(order_ref) or str(numeric_id(o.get("id"))) == str(order_ref):
+                return o.get("id")
+        return order_ref
+
+    @staticmethod
     def find_or_create_customer(business_id: str, name: Optional[str], phone: Optional[str] = None) -> Any:
         """
         Return the id of the customer called `name` (case-insensitive), creating one only if none
@@ -547,10 +560,13 @@ class BusinessService:
         profile = FirestoreDB.get_business_profile(business_id)
         now = datetime.datetime.now(datetime.timezone.utc)
         start_of_month = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        start_of_next_month = (start_of_month + datetime.timedelta(days=32)).replace(day=1)
+        start_of_prev_month = (start_of_month - datetime.timedelta(days=1)).replace(day=1)
         start_of_today = now.replace(hour=0, minute=0, second=0, microsecond=0)
         end_of_today = now.replace(hour=23, minute=59, second=59, microsecond=999999)
 
         all_orders = FirestoreDB.list_documents(business_id, "orders")
+        prev_month_revenue = 0.0
         monthly_revenue = 0.0
         monthly_cost = 0.0
         today_orders_count = 0
@@ -575,9 +591,11 @@ class BusinessService:
                 if d_str:
                     try:
                         d_dt = datetime.datetime.fromisoformat(d_str.replace("Z", "+00:00"))
-                        if d_dt >= start_of_month:
+                        if start_of_month <= d_dt < start_of_next_month:
                             monthly_revenue += tot
                             monthly_cost += cost
+                        elif start_of_prev_month <= d_dt < start_of_month:
+                            prev_month_revenue += tot
                         if start_of_today <= d_dt <= end_of_today:
                             today_orders_count += 1
                     except Exception:
@@ -622,6 +640,8 @@ class BusinessService:
             })
 
         monthly_profit = max(0.0, monthly_revenue - monthly_cost)
+        # Real month-over-month change; 0 when there is no previous month to compare with
+        revenue_growth_pct = round((monthly_revenue - prev_month_revenue) / prev_month_revenue * 100.0, 1) if prev_month_revenue > 0 else 0.0
 
         # Hunar AI Briefing
         if pending_orders_count == 0 and monthly_revenue == 0.0:
@@ -635,7 +655,7 @@ class BusinessService:
             "currency": profile.get("currency", "PKR"),
             "monthly_revenue": monthly_revenue,
             "monthly_profit": monthly_profit,
-            "revenue_growth_pct": 12.0,
+            "revenue_growth_pct": revenue_growth_pct,
             "today_orders_count": today_orders_count,
             "pending_orders_count": pending_orders_count,
             "unpaid_amount": unpaid_amount,

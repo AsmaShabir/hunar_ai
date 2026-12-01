@@ -1,6 +1,7 @@
 from typing import List, Optional, Any
 from fastapi import APIRouter, Depends, HTTPException
 from app.firebase import get_current_business_id
+from app.ids import numeric_id
 from app.firestore_db import FirestoreDB, utcnow_iso
 from app.schemas import (
     FinanceSummaryResponse, PricingCalculationRequest, PricingCalculationResponse,
@@ -12,9 +13,9 @@ router = APIRouter(prefix="/finance", tags=["Finance"])
 
 def _format_payment(p: dict) -> dict:
     raw_id = p.get("id", 1)
-    num_id = raw_id if isinstance(raw_id, int) else (int(raw_id) if str(raw_id).isdigit() else abs(hash(str(raw_id))) % 1000000)
+    num_id = numeric_id(raw_id)
     raw_ord = p.get("order_id", 1)
-    num_ord = raw_ord if isinstance(raw_ord, int) else (int(raw_ord) if str(raw_ord).isdigit() else abs(hash(str(raw_ord))) % 1000000)
+    num_ord = numeric_id(raw_ord)
     return {
         "id": num_id,
         "order_id": num_ord,
@@ -28,7 +29,7 @@ def _format_payment(p: dict) -> dict:
 
 def _format_expense(e: dict) -> dict:
     raw_id = e.get("id", 1)
-    num_id = raw_id if isinstance(raw_id, int) else (int(raw_id) if str(raw_id).isdigit() else abs(hash(str(raw_id))) % 1000000)
+    num_id = numeric_id(raw_id)
     return {
         "id": num_id,
         "title": e.get("title", "Expense"),
@@ -83,7 +84,7 @@ def record_payment(
     try:
         p = BusinessService.record_payment(
             business_id=business_id,
-            order_id=req.order_id,
+            order_id=BusinessService.resolve_order_id(business_id, req.order_id),
             amount=req.amount,
             method=req.method or "Cash",
             reference=req.reference,

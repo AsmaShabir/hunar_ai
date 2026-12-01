@@ -329,8 +329,8 @@ class HunarCoordinatorAgent:
                 parts.append(f"None of your orders {where} are Confirmed or In Progress yet, so there are no material requirements to buy for.")
             elif not items:
                 parts.append(
-                    f"I can't calculate ingredients for your {len(req_orders)} order(s) {where}: they are custom items with no saved recipe. "
-                    "Add the product with its recipe under Business → Products and I'll work it out automatically."
+                    f"I can't calculate ingredients for your {len(req_orders)} order(s) {where}: they are custom items with no saved recipe, "
+                    "so there is nothing to total up automatically."
                 )
             else:
                 lines = [f"Materials needed for your {len(req_orders)} confirmed order(s) {where}:"]
@@ -464,8 +464,8 @@ class HunarCoordinatorAgent:
                 order = next((o for o in all_orders if o.get("order_number", "").lower() == order_match.group(0).lower()), None)
             if not order and cust_name:
                 self.tools.find_customer(cust_name)
-                order = next((o for o in open_orders if cust_name.lower() in o.get("customer_name", "").lower()), None)
-                if not order and any(cust_name.lower() in o.get("customer_name", "").lower() for o in all_orders):
+                order = next((o for o in open_orders if nlu.names_match(cust_name, o.get("customer_name", ""))), None)
+                if not order and any(nlu.names_match(cust_name, o.get("customer_name", "")) for o in all_orders):
                     return AgentChatResponse(
                         session_id=self.session_id,
                         reply=f"{cust_name}'s orders are already fully paid, so there is no balance to record a payment against.",
@@ -570,6 +570,14 @@ class HunarCoordinatorAgent:
                 selling_price = round(cost_estimate / (1.0 - margin), -1)
                 prod_title = prod_name
 
+            # A price the owner states always wins over the catalogue/estimate
+            stated = nlu.extract_price(raw_message)
+            if stated:
+                selling_price = stated.amount * qty if stated.per_unit else stated.amount
+            # Cost per unit for profit tracking: the catalogue cost, else the price less the default margin
+            default_margin = float(FirestoreDB.get_business_profile(self.business_id).get("default_margin", 40.0)) / 100.0
+            unit_cost = float(prod.get("estimated_cost", 0.0)) if prod else (selling_price / qty) * (1.0 - default_margin)
+
             if deadline_str:
                 self.tools.check_production_capacity(deadline_str)
             if prod:
@@ -584,7 +592,8 @@ class HunarCoordinatorAgent:
                 delivery_method=delivery_method,
                 quoted_price=selling_price / qty,
                 advance_payment=min(advance, selling_price),
-                deadline_hint=due_date.isoformat() if due_date and not deadline_str else None
+                deadline_hint=due_date.isoformat() if due_date and not deadline_str else None,
+                estimated_unit_cost=unit_cost
             )
 
             if deadline_str:
@@ -602,7 +611,7 @@ class HunarCoordinatorAgent:
             )
             reply = (
                 f"I reviewed the order inquiry for {qty:g} × {prod_title} for {cust_name}. "
-                f"Quoted price is Rs. {selling_price:,.0f} ({delivery_method}). "
+                f"{'Price' if stated else 'Quoted price'} is Rs. {selling_price:,.0f}{' as you said' if stated else ''} ({delivery_method}). "
                 f"{due_sentence} {checks}"
             )
 
@@ -647,9 +656,13 @@ class HunarCoordinatorAgent:
         def clean(candidate: str) -> Optional[str]:
             """Drop trailing filler ('Ahmad of' -> 'Ahmad') and reject non-names."""
             words = candidate.split()
-            while words and (words[-1].lower() in NAME_STOPWORDS or words[-1].lower() in nlu.WEEKDAYS or words[-1].lower() in nlu.MONTHS):
+            def filler(w: str) -> bool:
+                w = w.lower()
+                return (w in NAME_STOPWORDS or w in nlu.WEEKDAYS or w in nlu.MONTHS
+                        or w in nlu.PRODUCT_WORDS or w in nlu.FLAVOR_WORDS)
+            while words and filler(words[-1]):
                 words.pop()
-            if not words or any(w.lower() in NOT_A_NAME or w.lower() in nlu.WEEKDAYS or w.lower() in nlu.MONTHS for w in words):
+            if not words or any(w.lower() in NOT_A_NAME or filler(w) for w in words):
                 return None
             return " ".join(w.capitalize() for w in words)
 
@@ -659,6 +672,13 @@ class HunarCoordinatorAgent:
             r"(?:(?:name|named|naam|is|called)\b\s*[:\-]?\s*)*([A-Za-z]+(?:\s+[A-Za-z]+)?)",
             text, re.IGNORECASE
         )
+        if match:
+            name = clean(match.group(1).strip())
+            if name:
+                return name
+
+        # "make an order for Esha, strawberry cake" / "order of Ahmad"
+        match = re.search(r"\border\s+(?:for|of)\s+([A-Za-z]+(?:\s+[A-Za-z]+)?)", text, re.IGNORECASE)
         if match:
             name = clean(match.group(1).strip())
             if name:

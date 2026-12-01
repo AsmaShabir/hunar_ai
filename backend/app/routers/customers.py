@@ -1,6 +1,7 @@
 from typing import List, Optional, Any
 from fastapi import APIRouter, Depends, HTTPException
 from app.firebase import get_current_business_id
+from app.ids import numeric_id
 from app.firestore_db import FirestoreDB, utcnow_iso
 from app.schemas import CustomerResponse, CustomerCreate, CustomerUpdate
 
@@ -8,7 +9,7 @@ router = APIRouter(prefix="/customers", tags=["Customers"])
 
 def _format_customer(c: dict, all_orders: List[dict]) -> dict:
     raw_id = c.get("id", 1)
-    num_id = raw_id if isinstance(raw_id, int) else (int(raw_id) if str(raw_id).isdigit() else abs(hash(str(raw_id))) % 1000000)
+    num_id = numeric_id(raw_id)
 
     # Calculate spent & balance across customer's orders
     c_orders = [o for o in all_orders if str(o.get("customer_id")) == str(c.get("id")) or o.get("customer_name") == c.get("name")]

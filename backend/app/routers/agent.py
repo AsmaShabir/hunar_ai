@@ -99,7 +99,7 @@ def approve_action(
                 "product_name": payload.get("product_name"),
                 "quantity": float(payload.get("quantity", 1.0)),
                 "unit_price": float(payload.get("unit_price", 0.0)),
-                "estimated_unit_cost": float(payload.get("cost_estimate", 0.0)),
+                "estimated_unit_cost": float(payload.get("cost_estimate", 0.0)) / (float(payload.get("quantity", 1.0)) or 1.0),
                 "notes": payload.get("customization")
             }]
             order = BusinessService.create_order(

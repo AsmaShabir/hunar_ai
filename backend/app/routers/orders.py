@@ -1,6 +1,7 @@
 from typing import List, Optional, Any
 from fastapi import APIRouter, Depends, HTTPException, Query
 from app.firebase import get_current_business_id
+from app.ids import numeric_id
 from app.firestore_db import FirestoreDB, utcnow_iso
 from app.schemas import OrderResponse, OrderCreate, OrderUpdate, OrderStatusUpdate
 from app.services.business_service import BusinessService
@@ -12,12 +13,7 @@ def _format_order(order: dict) -> dict:
     remaining = max(0.0, float(order.get("total_amount", 0.0)) - paid)
     pay_status = "Paid" if remaining <= 0.01 else ("Partial" if paid > 0 else "Unpaid")
 
-    # Map string or int ID safely
-    raw_id = order.get("id", 1)
-    if isinstance(raw_id, int):
-        num_id = raw_id
-    else:
-        num_id = int(str(raw_id).split("_")[-1], 16) % 1000000 if "_" in str(raw_id) else (int(raw_id) if str(raw_id).isdigit() else abs(hash(str(raw_id))) % 1000000)
+    num_id = numeric_id(order.get("id", 1))
 
     return {
         "id": num_id,

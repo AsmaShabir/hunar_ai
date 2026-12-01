@@ -36,6 +36,16 @@ def has(norm: str, *phrases: str) -> bool:
     return any(f" {p} " in padded for p in phrases)
 
 
+def names_match(query: str, candidate: str) -> bool:
+    """
+    True when every word of `query` is a whole word of `candidate` ('Ayesha' matches 'Ayesha Tariq').
+    Substring matching is wrong for names: 'Esha' is inside 'Ayesha' but is a different customer.
+    """
+    wanted = normalize(query).split()
+    have = normalize(candidate).split()
+    return bool(wanted) and all(w in have for w in wanted)
+
+
 def _close(token: str, word: str, cutoff: float = 0.8) -> bool:
     """Typo-tolerant word comparison ('stawbeery' ~ 'strawberry')."""
     if token == word:
@@ -171,17 +181,27 @@ def extract_quantity(text: str) -> Optional[float]:
     return None
 
 
+_MULTIPLIERS = {"k": 1_000, "thousand": 1_000, "hazar": 1_000, "hazaar": 1_000, "lakh": 100_000, "lac": 100_000}
+_MULT = r"(?:\s*(k|thousand|hazar|hazaar|lakh|lac)\b)?"
+_NUM = r"(\d+(?:,\d+)*(?:\.\d+)?)"
+
+
+def _scaled(number: str, word: Optional[str]) -> float:
+    """'7' + 'thousand' -> 7000.0 ; '2,500' -> 2500.0"""
+    return float(number.replace(",", "")) * _MULTIPLIERS.get((word or "").lower(), 1)
+
+
 def extract_amount(text: str, strict: bool = False) -> Optional[float]:
     """
-    Money amount: 'Rs. 2,000', '2000 rupees', 'advance 1500'. None if absent.
+    Money amount: 'Rs. 2,000', '2000 rupees', 'advance 1500', '2 hazar advance'. None if absent.
     With strict=True only explicitly labelled amounts count (no bare numbers).
     """
-    m = re.search(r"(?:rs\.?|pkr|advance|paid|rupees|amount)\s*[:\-]?\s*(\d+(?:,\d+)*(?:\.\d+)?)", text, re.IGNORECASE)
+    m = re.search(rf"(?:rs\.?|pkr|advance|paid|rupees|amount)\s*[:\-]?\s*{_NUM}{_MULT}", text, re.IGNORECASE)
     if m:
-        return float(m.group(1).replace(",", ""))
-    m = re.search(r"(\d+(?:,\d+)*(?:\.\d+)?)\s*(?:rs|pkr|rupees|rupay|rupaye|advance|cash)\b", text, re.IGNORECASE)
+        return _scaled(m.group(1), m.group(2))
+    m = re.search(rf"{_NUM}{_MULT}\s*(?:rs|pkr|rupees|rupay|rupaye|advance|cash)\b", text, re.IGNORECASE)
     if m:
-        return float(m.group(1).replace(",", ""))
+        return _scaled(m.group(1), m.group(2))
     if strict:
         return None
     # A bare number of at least 50 that is not a phone number (<= 7 digits)
@@ -189,6 +209,41 @@ def extract_amount(text: str, strict: bool = False) -> Optional[float]:
         digits = raw.replace(",", "")
         if 2 <= len(digits) <= 7 and float(digits) >= 50:
             return float(digits)
+    return None
+
+
+@dataclass
+class StatedPrice:
+    amount: float
+    per_unit: bool = False  # "7000 per pound" vs "price 7000" (total)
+
+
+_PRICE_KEYWORD = re.compile(rf"\b(?:price|rate|total|budget|qeemat|keemat|daam|amount)\b[^\d\n]{{0,14}}?{_NUM}{_MULT}", re.IGNORECASE)
+_PRICE_CURRENCY = [
+    re.compile(rf"\b(?:rs\.?|pkr)\s*{_NUM}{_MULT}", re.IGNORECASE),
+    re.compile(rf"{_NUM}{_MULT}\s*(?:rs|pkr|rupees|rupay|rupaye)\b", re.IGNORECASE),
+]
+_ADVANCE_NEARBY = re.compile(r"advance|paid|deposit|token|diye|diya|bheje|bhej", re.IGNORECASE)
+_PER_UNIT_TAIL = re.compile(r"^\s*(?:rs\.?|rupees|pkr)?\s*(?:per\b|/|each\b|har\b|a\s+(?:pound|lb|kg)\b)", re.IGNORECASE)
+
+
+def extract_price(text: str) -> Optional[StatedPrice]:
+    """
+    The price the owner says the order costs ('price 7 thousand', 'Rs. 7,000', '1500 per pound').
+    Amounts next to 'advance'/'paid' are deposits, not the price. None when no price is stated.
+    """
+    candidates = [_PRICE_KEYWORD.search(text)]
+    for pattern in _PRICE_CURRENCY:
+        for m in pattern.finditer(text):
+            if not _ADVANCE_NEARBY.search(text[max(0, m.start() - 20):m.end() + 20]):
+                candidates.append(m)
+                break
+    for m in candidates:
+        if m is None:
+            continue
+        amount = _scaled(m.group(1), m.group(2))
+        if amount >= 50:  # smaller numbers are quantities/sizes, not an order price
+            return StatedPrice(amount=amount, per_unit=bool(_PER_UNIT_TAIL.match(text[m.end():])))
     return None
 
 
@@ -414,7 +469,9 @@ def classify(message: str, has_image: bool = False, catalog_words: Sequence[str]
     order_like = creation or (product and (qty or when or desire or order_word or names_customer)) or (desire and (qty or when))
 
     # 1. Payments the owner reports ("Ayesha ne 2000 advance diya")
-    if has(norm, *PAYMENT_PHRASES) and not is_question and not creation and not inquiry_override:
+    # (a product with a quantity or day is an order that mentions an advance, not a payment report)
+    describes_order = product and (qty or when)
+    if has(norm, *PAYMENT_PHRASES) and not is_question and not creation and not inquiry_override and not describes_order:
         if amount is not None:
             return Understanding("PAYMENT_PROPOSAL")
         return Understanding("PAYMENT_DETAILS_NEEDED")

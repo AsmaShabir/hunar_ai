@@ -199,7 +199,40 @@ def test_confirming_without_a_due_date_is_refused_until_one_is_chosen(client):
     assert datetime.datetime.fromisoformat(created[0]["deadline"]) == datetime.datetime.fromisoformat(chosen)
 
 
+def test_stated_price_is_used_instead_of_a_computed_one(client):
+    data = chat(client, "create order , customer name : Esha ,strawberry cake , 3 pounds . price 7 thousand")
+    payload = data["pending_action"]["payload"]
+    assert payload["customer_name"] == "Esha"
+    assert payload["product_name"] == "Fresh Strawberry Cake"
+    assert payload["quantity"] == 3.0
+    assert payload["total_price"] == 7000 and payload["unit_price"] == pytest.approx(7000 / 3)
+    assert "Rs. 7,000" in data["reply"] and "as you said" in data["reply"]
+
+    per_pound = chat(client, "strawberry cake 3 pounds friday 5pm price 1500 per pound")
+    assert per_pound["pending_action"]["payload"]["total_price"] == 4500
+
+    # no price stated: the catalogue/estimate is used and labelled as a quote
+    quoted = chat(client, "chocolate cake 1 pound friday 5pm")
+    assert "Quoted price" in quoted["reply"]
+
+    # the advance is not mistaken for the price
+    both = chat(client, "strawberry cake 2 pounds friday 5pm advance 2000 price 7000")
+    assert both["pending_action"]["payload"]["total_price"] == 7000
+    assert both["pending_action"]["payload"]["advance_payment"] == 2000
+
+
+@pytest.mark.parametrize("text,amount", [
+    ("Ayesha ne 2 hazar advance diya", 2000),
+    ("Ayesha ne 2000 rupees advance diye hain", 2000),
+    ("advance 1,500", 1500),
+])
+def test_amounts_understand_hazar_and_thousand(text, amount):
+    assert nlu.extract_amount(text) == amount
+
+
 @pytest.mark.parametrize("message,expected", [
+    ("make an order for Esha, strawberry cake 2 pounds", "Esha"),
+    ("create order , customer name : Esha ,strawberry cake , 3 pounds . price 7 thousand", "Esha"),
     ("create order for me of client named Ahmad of chocolate cake 1 pound.", "Ahmad"),
     ("a strawberry cake , 2 pounds, 3 layers . with name Asma", "Asma"),
     ("Customer: Ali Raza 03217654321 pineapple cake", "Ali Raza"),
@@ -328,3 +361,22 @@ def test_manual_item_validation(client):
     assert client.post("/inventory/shopping-lists/items", json={"quantity": 2}).status_code == 400
     assert client.post("/inventory/shopping-lists/items", json={"material_name": "Foil", "quantity": "abc"}).status_code == 400
     assert client.post("/inventory/shopping-lists/items", json={"material_name": "Foil", "quantity": -1}).status_code == 400
+
+
+def test_a_similar_name_is_not_mistaken_for_an_existing_customer(client):
+    """'Esha' is a different person from the existing 'Ayesha Tariq' (substring match used to merge them)."""
+    data = chat(client, "create order for Esha strawberry cake 3 pounds friday 5pm price 9000")
+    payload = data["pending_action"]["payload"]
+    assert payload["customer_name"] == "Esha"
+    assert payload["customer_id"] is None and payload["customer_phone"] is None  # not Ayesha's record
+    client.post(f"/agent/actions/{data['pending_action']['id']}/approve")
+    names = [c["name"] for c in client.get("/customers").json()]
+    assert "Esha" in names and "Ayesha Tariq" in names
+    esha_orders = client.get("/orders", params={"search": "Esha"}).json()
+    assert {o["customer_name"] for o in esha_orders} >= {"Esha"}
+
+    # a payment from Esha must not land on Ayesha's order, and Ayesha still matches by first name
+    pay = chat(client, "Esha ne 500 advance diya")
+    assert pay["pending_action"] is None or pay["pending_action"]["payload"]["customer_name"] != "Ayesha Tariq"
+    ayesha = chat(client, "Ayesha ne 500 advance diya")
+    assert ayesha["pending_action"]["payload"]["customer_name"] == "Ayesha Tariq"

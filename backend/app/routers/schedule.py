@@ -2,6 +2,7 @@ import datetime
 from typing import List, Optional
 from fastapi import APIRouter, Depends
 from app.firebase import get_current_business_id
+from app.ids import numeric_id
 from app.firestore_db import FirestoreDB, utcnow_iso
 from app.schemas import ScheduleSlotResponse, ScheduleCheckRequest, ScheduleCheckResponse
 from app.services.business_service import BusinessService
@@ -46,7 +47,7 @@ def get_schedule(
         order_summaries = []
         for o in day_orders:
             raw_id = o.get("id", 1)
-            num_id = raw_id if isinstance(raw_id, int) else (int(raw_id) if str(raw_id).isdigit() else abs(hash(str(raw_id))) % 1000000)
+            num_id = numeric_id(raw_id)
             order_summaries.append({
                 "id": num_id,
                 "order_number": o.get("order_number", "HN-0001"),

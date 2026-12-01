@@ -5,6 +5,7 @@ from typing import Dict, Any, List, Optional
 from app.firestore_db import FirestoreDB, utcnow_iso
 from app.services.business_service import BusinessService
 from app.schemas import PricingCalculationRequest
+from app.agents.intent import names_match
 
 class AgentToolRegistry:
 
@@ -39,7 +40,7 @@ class AgentToolRegistry:
         q_lower = query.lower()
         matched = []
         for c in customers:
-            if q_lower in c.get("name", "").lower() or q_lower in (c.get("phone_optional") or "").lower():
+            if names_match(query, c.get("name", "")) or q_lower in (c.get("phone_optional") or "").lower():
                 matched.append({
                     "id": c.get("id"),
                     "name": c.get("name"),
@@ -160,7 +161,8 @@ class AgentToolRegistry:
         quoted_price: Optional[float] = None,
         customer_phone: Optional[str] = None,
         advance_payment: float = 0.0,
-        deadline_hint: Optional[str] = None
+        deadline_hint: Optional[str] = None,
+        estimated_unit_cost: Optional[float] = None
     ) -> Dict[str, Any]:
         """
         Propose an order for human confirmation. `deadline_str` is None when the owner did not say
@@ -168,7 +170,7 @@ class AgentToolRegistry:
         before it can be confirmed (nothing is guessed).
         """
         customers = FirestoreDB.list_documents(self.business_id, "customers")
-        cust = next((c for c in customers if customer_name.lower() in c.get("name", "").lower()), None)
+        cust = next((c for c in customers if names_match(customer_name, c.get("name", ""))), None)
         cust_id = cust.get("id") if cust else None
 
         products = FirestoreDB.list_documents(self.business_id, "products")
@@ -177,7 +179,10 @@ class AgentToolRegistry:
 
         unit_price = quoted_price or (float(product.get("selling_price", 4500.0)) if product else 4500.0)
         total_price = unit_price * quantity
-        estimated_cost = (float(product.get("estimated_cost", 2200.0)) if product else 2200.0) * quantity
+        if estimated_unit_cost is not None:
+            estimated_cost = estimated_unit_cost * quantity
+        else:
+            estimated_cost = (float(product.get("estimated_cost", 2200.0)) if product else 2200.0) * quantity
 
         deadline = None
         if deadline_str:
@@ -334,7 +339,7 @@ class AgentToolRegistry:
         orders = FirestoreDB.list_documents(self.business_id, "orders")
         target_order = None
         for o in orders:
-            if o.get("order_number", "").lower() == order_number_or_customer.lower() or order_number_or_customer.lower() in o.get("customer_name", "").lower():
+            if o.get("order_number", "").lower() == order_number_or_customer.lower() or names_match(order_number_or_customer, o.get("customer_name", "")):
                 target_order = o
                 break
 

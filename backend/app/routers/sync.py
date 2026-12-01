@@ -63,9 +63,13 @@ def push_sync_operations(
             if entity_type == "order":
                 deadline_str = payload.get("deadline")
                 deadline_dt = datetime.datetime.fromisoformat(deadline_str.replace("Z", "+00:00")) if deadline_str else datetime.datetime.now(datetime.timezone.utc)
+                # Offline orders carry the customer's name; reuse/create the real customer record
+                cust_id = payload.get("customer_id") or BusinessService.find_or_create_customer(
+                    business_id, payload.get("customer_name"), payload.get("customer_phone")
+                )
                 record_res = BusinessService.create_order(
                     business_id=business_id,
-                    customer_id=payload.get("customer_id") or payload.get("customer_name", "Customer"),
+                    customer_id=cust_id,
                     deadline=deadline_dt,
                     items=payload.get("items", []),
                     customization=payload.get("customization"),
@@ -79,7 +83,7 @@ def push_sync_operations(
             elif entity_type == "payment":
                 record_res = BusinessService.record_payment(
                     business_id=business_id,
-                    order_id=payload.get("order_id"),
+                    order_id=BusinessService.resolve_order_id(business_id, payload.get("order_id")),
                     amount=float(payload.get("amount", 0.0)),
                     method=payload.get("method", "Cash"),
                     reference=payload.get("reference"),

@@ -1,6 +1,7 @@
 from typing import List, Any
 from fastapi import APIRouter, Depends, HTTPException
 from app.firebase import get_current_business_id
+from app.ids import numeric_id
 from app.firestore_db import FirestoreDB, utcnow_iso
 from app.schemas import NotificationResponse
 
@@ -8,7 +9,7 @@ router = APIRouter(prefix="/notifications", tags=["Notifications"])
 
 def _format_notif(n: dict) -> dict:
     raw_id = n.get("id", 1)
-    num_id = raw_id if isinstance(raw_id, int) else (int(raw_id) if str(raw_id).isdigit() else abs(hash(str(raw_id))) % 1000000)
+    num_id = numeric_id(raw_id)
     return {
         "id": num_id,
         "title": n.get("title", "Notification"),

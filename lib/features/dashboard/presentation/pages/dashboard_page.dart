@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
 import 'package:fl_chart/fl_chart.dart';
@@ -141,7 +142,7 @@ class DashboardView extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'November revenue',
+                    '${DateFormat('MMMM').format(DateTime.now())} revenue',
                     style: TextStyle(
                       fontSize: 14,
                       color: Colors.white.withValues(alpha: 0.8),
@@ -161,10 +162,18 @@ class DashboardView extends StatelessWidget {
                   const SizedBox(height: 4),
                   Row(
                     children: [
-                      const Icon(Icons.trending_up, color: AppColors.accentGold, size: 16),
+                      Icon(
+                        data.revenueGrowthPct < 0 ? Icons.trending_down : Icons.trending_up,
+                        color: AppColors.accentGold,
+                        size: 16,
+                      ),
                       const SizedBox(width: 4),
                       Text(
-                        isFreshClean ? 'Starting fresh' : '${data.revenueGrowthPct.toInt()}% this month',
+                        isFreshClean
+                            ? 'Starting fresh'
+                            : data.revenueGrowthPct == 0
+                                ? 'This month so far'
+                                : '${data.revenueGrowthPct.abs().toStringAsFixed(0)}% ${data.revenueGrowthPct > 0 ? 'up' : 'down'} vs last month',
                         style: const TextStyle(
                           fontSize: 13,
                           color: AppColors.accentGold,

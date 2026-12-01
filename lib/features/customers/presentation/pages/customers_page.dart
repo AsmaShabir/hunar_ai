@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import '../../../../core/constants/app_colors.dart';
 import '../../../../core/utils/formatters.dart';
+import '../../../../core/widgets/app_toast.dart';
+import '../../../../core/widgets/empty_state.dart';
 import '../../../../injection/service_locator.dart';
 import '../../data/repositories/customers_repository.dart';
 import '../../data/models/customer_model.dart';
@@ -32,8 +34,85 @@ class _CustomersPageState extends State<CustomersPage> {
         _isLoading = false;
       });
     } catch (e) {
+      if (!mounted) return;
       setState(() => _isLoading = false);
+      AppToast.showError(context, e, title: 'Could not load customers');
     }
+  }
+
+  void _showAddCustomerDialog() {
+    final nameCtrl = TextEditingController();
+    final phoneCtrl = TextEditingController();
+    final notesCtrl = TextEditingController();
+    String? nameError;
+    bool saving = false;
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('Add Customer', style: TextStyle(fontWeight: FontWeight.bold)),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: nameCtrl,
+                  textCapitalization: TextCapitalization.words,
+                  decoration: InputDecoration(labelText: 'Name *', errorText: nameError),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: phoneCtrl,
+                  keyboardType: TextInputType.phone,
+                  decoration: const InputDecoration(labelText: 'Phone (optional)'),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: notesCtrl,
+                  textCapitalization: TextCapitalization.sentences,
+                  decoration: const InputDecoration(labelText: 'Notes (optional)', hintText: 'e.g. prefers less sweet'),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: saving ? null : () => Navigator.pop(ctx), child: const Text('Cancel')),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: AppColors.primaryPlum),
+              onPressed: saving
+                  ? null
+                  : () async {
+                      final name = nameCtrl.text.trim();
+                      if (name.isEmpty) {
+                        setDialogState(() => nameError = 'Please enter a name');
+                        return;
+                      }
+                      setDialogState(() => saving = true);
+                      try {
+                        await getIt<CustomersRepository>().createCustomer(
+                          name: name,
+                          phone: phoneCtrl.text.trim().isEmpty ? null : phoneCtrl.text.trim(),
+                          notes: notesCtrl.text.trim().isEmpty ? null : notesCtrl.text.trim(),
+                        );
+                        if (ctx.mounted) Navigator.pop(ctx);
+                        if (!mounted) return;
+                        AppToast.showSuccess(context, '$name added to your customers.', title: 'Customer added');
+                        await _fetch();
+                      } catch (e) {
+                        // keep the dialog open so nothing typed is lost
+                        setDialogState(() => saving = false);
+                        if (mounted) AppToast.showError(context, e, title: 'Could not add customer');
+                      }
+                    },
+              child: saving
+                  ? const SizedBox(height: 18, width: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                  : const Text('Add Customer', style: TextStyle(color: Colors.white)),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   @override
@@ -43,10 +122,25 @@ class _CustomersPageState extends State<CustomersPage> {
       appBar: AppBar(
         title: const Text('Customers', style: TextStyle(fontWeight: FontWeight.bold)),
       ),
+      floatingActionButton: FloatingActionButton.extended(
+        backgroundColor: AppColors.primaryPlum,
+        onPressed: _showAddCustomerDialog,
+        icon: const Icon(Icons.person_add_alt_1, color: Colors.white),
+        label: const Text('Add Customer', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+      ),
       body: _isLoading
           ? const Center(child: CircularProgressIndicator(color: AppColors.primaryPlum))
-          : ListView.separated(
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+          : _customers.isEmpty
+              ? EmptyState(
+                  icon: Icons.people_outline,
+                  title: 'No customers yet.',
+                  message: 'Customers are added automatically when you create orders, or add one here.',
+                  actionLabel: 'Add your first customer',
+                  onAction: _showAddCustomerDialog,
+                )
+              : ListView.separated(
+              // Extra bottom space so the floating button never covers the last customer
+              padding: const EdgeInsets.fromLTRB(20, 12, 20, 96),
               itemCount: _customers.length,
               separatorBuilder: (context, index) => const SizedBox(height: 10),
               itemBuilder: (context, index) {

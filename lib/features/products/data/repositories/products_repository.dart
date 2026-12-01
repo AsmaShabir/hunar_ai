@@ -53,4 +53,27 @@ class ProductsRepository {
       rethrow;
     }
   }
+
+  /// Adds a catalogue product (no recipe; ingredient tracking needs a recipe, which demo data includes).
+  Future<void> createProduct({
+    required String name,
+    required String category,
+    required double sellingPrice,
+    required double estimatedCost,
+    required int productionMinutes,
+    String? description,
+  }) async {
+    await apiClient.post(
+      ApiEndpoints.products,
+      data: {
+        'name': name,
+        'category': category,
+        'description': description,
+        'selling_price': sellingPrice,
+        'estimated_cost': estimatedCost,
+        'production_minutes': productionMinutes,
+        'materials': [],
+      },
+    );
+  }
 }

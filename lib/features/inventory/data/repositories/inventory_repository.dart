@@ -55,6 +55,25 @@ class InventoryRepository {
     }
   }
 
+  Future<void> addInventoryItem({
+    required String name,
+    required String unit,
+    required double quantity,
+    required double costPerUnit,
+    required double lowStockThreshold,
+  }) async {
+    await apiClient.post(
+      ApiEndpoints.inventory,
+      data: {
+        'name': name,
+        'unit': unit,
+        'quantity': quantity,
+        'cost_per_unit': costPerUnit,
+        'low_stock_threshold': lowStockThreshold,
+      },
+    );
+  }
+
   Future<ShoppingListModel> generateShoppingList() async {
     final response = await apiClient.post(ApiEndpoints.shoppingLists);
     return ShoppingListModel.fromJson(response.data);

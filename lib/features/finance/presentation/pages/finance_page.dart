@@ -3,6 +3,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
 import '../../../../core/constants/app_colors.dart';
 import '../../../../core/utils/formatters.dart';
+import '../../../../core/widgets/app_toast.dart';
 import '../../../../injection/service_locator.dart';
 import '../bloc/finance_bloc.dart';
 
@@ -21,8 +22,97 @@ class FinancePage extends StatelessWidget {
 class FinanceView extends StatelessWidget {
   const FinanceView({super.key});
 
+  static const List<String> _expenseCategories = ['Ingredients', 'Packaging', 'Utilities', 'Delivery', 'Labour', 'Other'];
+
+  void _showAddExpenseDialog(BuildContext context) {
+    final bloc = context.read<FinanceBloc>();
+    final titleCtrl = TextEditingController();
+    final amountCtrl = TextEditingController();
+    final notesCtrl = TextEditingController();
+    String category = _expenseCategories.first;
+    String? titleError;
+    String? amountError;
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('Add Expense', style: TextStyle(fontWeight: FontWeight.bold)),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: titleCtrl,
+                  textCapitalization: TextCapitalization.sentences,
+                  decoration: InputDecoration(labelText: 'What was it for? *', hintText: 'e.g. Gas cylinder', errorText: titleError),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: amountCtrl,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: InputDecoration(labelText: 'Amount (Rs.) *', errorText: amountError),
+                ),
+                const SizedBox(height: 10),
+                DropdownButtonFormField<String>(
+                  initialValue: category,
+                  decoration: const InputDecoration(labelText: 'Category'),
+                  items: _expenseCategories.map((c) => DropdownMenuItem(value: c, child: Text(c))).toList(),
+                  onChanged: (v) => setDialogState(() => category = v ?? category),
+                ),
+                const SizedBox(height: 10),
+                TextField(controller: notesCtrl, decoration: const InputDecoration(labelText: 'Notes (optional)')),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: AppColors.primaryPlum),
+              onPressed: () {
+                final title = titleCtrl.text.trim();
+                final amount = double.tryParse(amountCtrl.text.trim());
+                setDialogState(() {
+                  titleError = title.isEmpty ? 'Please enter a title' : null;
+                  amountError = (amount == null || amount <= 0) ? 'Enter an amount above 0' : null;
+                });
+                if (title.isEmpty || amount == null || amount <= 0) return;
+                bloc.add(AddExpenseEvent(
+                  title: title,
+                  category: category,
+                  amount: amount,
+                  notes: notesCtrl.text.trim().isEmpty ? null : notesCtrl.text.trim(),
+                ));
+                Navigator.pop(ctx);
+              },
+              child: const Text('Add Expense', style: TextStyle(color: Colors.white)),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    return BlocListener<FinanceBloc, FinanceState>(
+      listenWhen: (previous, current) =>
+          current is FinanceLoaded &&
+          current.notice != null &&
+          (previous is! FinanceLoaded || previous.notice != current.notice),
+      listener: (context, state) {
+        final notice = (state as FinanceLoaded).notice!;
+        if (notice.isError) {
+          AppToast.showError(context, notice.error, title: 'Could not save expense');
+        } else {
+          AppToast.showSuccess(context, notice.message, title: 'Expense added');
+        }
+      },
+      child: _buildScaffold(context),
+    );
+  }
+
+  Widget _buildScaffold(BuildContext context) {
     return Scaffold(
       backgroundColor: AppColors.backgroundCream,
       appBar: AppBar(
@@ -35,6 +125,16 @@ class FinanceView extends StatelessWidget {
           ),
         ],
       ),
+      floatingActionButton: BlocBuilder<FinanceBloc, FinanceState>(
+        builder: (context, state) => state is FinanceLoaded
+            ? FloatingActionButton.extended(
+                backgroundColor: AppColors.primaryPlum,
+                onPressed: () => _showAddExpenseDialog(context),
+                icon: const Icon(Icons.add, color: Colors.white),
+                label: const Text('Add Expense', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+              )
+            : const SizedBox.shrink(),
+      ),
       body: BlocBuilder<FinanceBloc, FinanceState>(
         builder: (context, state) {
           if (state is FinanceLoading) {
@@ -46,7 +146,7 @@ class FinanceView extends StatelessWidget {
           if (state is FinanceLoaded) {
             final s = state.summary;
             return SingleChildScrollView(
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+              padding: const EdgeInsets.fromLTRB(20, 12, 20, 96),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -115,19 +215,38 @@ class FinanceView extends StatelessWidget {
                         Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            Row(
-                              children: [
-                                Container(width: 10, height: 10, decoration: const BoxDecoration(color: AppColors.successEmerald, shape: BoxShape.circle)),
-                                const SizedBox(width: 6),
-                                Text('Received: ${AppFormatters.formatCurrency(s.cashReceived)}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
-                              ],
+                            Flexible(
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Container(width: 10, height: 10, decoration: const BoxDecoration(color: AppColors.successEmerald, shape: BoxShape.circle)),
+                                  const SizedBox(width: 6),
+                                  Flexible(
+                                    child: Text(
+                                      'Received: ${AppFormatters.formatCurrency(s.cashReceived)}',
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
-                            Row(
-                              children: [
-                                Container(width: 10, height: 10, decoration: const BoxDecoration(color: AppColors.warningAmber, shape: BoxShape.circle)),
-                                const SizedBox(width: 6),
-                                Text('Outstanding: ${AppFormatters.formatCurrency(s.outstandingBalance)}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
-                              ],
+                            const SizedBox(width: 8),
+                            Flexible(
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Container(width: 10, height: 10, decoration: const BoxDecoration(color: AppColors.warningAmber, shape: BoxShape.circle)),
+                                  const SizedBox(width: 6),
+                                  Flexible(
+                                    child: Text(
+                                      'Outstanding: ${AppFormatters.formatCurrency(s.outstandingBalance)}',
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
                           ],
                         ),
@@ -172,6 +291,14 @@ class FinanceView extends StatelessWidget {
                   // Recent Expenses List
                   const Text('Recent Business Expenses', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
                   const SizedBox(height: 12),
+                  if (state.expenses.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 8),
+                      child: Text(
+                        'No expenses recorded yet. Tap "Add Expense" to track gas, packaging, deliveries and more.',
+                        style: TextStyle(fontSize: 13, color: AppColors.textMuted),
+                      ),
+                    ),
                   ...state.expenses.map((e) => Container(
                         margin: const EdgeInsets.only(bottom: 10),
                         padding: const EdgeInsets.all(16),
@@ -183,14 +310,17 @@ class FinanceView extends StatelessWidget {
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(e.title, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
-                                const SizedBox(height: 2),
-                                Text(e.category, style: const TextStyle(fontSize: 12, color: AppColors.textSecondary)),
-                              ],
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(e.title, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
+                                  const SizedBox(height: 2),
+                                  Text(e.category, style: const TextStyle(fontSize: 12, color: AppColors.textSecondary)),
+                                ],
+                              ),
                             ),
+                            const SizedBox(width: 12),
                             Text(
                               '- ${AppFormatters.formatCurrency(e.amount)}',
                               style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: AppColors.errorRed),

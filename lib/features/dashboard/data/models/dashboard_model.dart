@@ -36,7 +36,7 @@ class DashboardData {
       currency: json['currency'] ?? 'PKR',
       monthlyRevenue: (json['monthly_revenue'] as num?)?.toDouble() ?? 0.0,
       monthlyProfit: (json['monthly_profit'] as num?)?.toDouble() ?? 0.0,
-      revenueGrowthPct: (json['revenue_growth_pct'] as num?)?.toDouble() ?? 12.0,
+      revenueGrowthPct: (json['revenue_growth_pct'] as num?)?.toDouble() ?? 0.0,
       todayOrdersCount: json['today_orders_count'] ?? 0,
       pendingOrdersCount: json['pending_orders_count'] ?? 0,
       unpaidAmount: (json['unpaid_amount'] as num?)?.toDouble() ?? 0.0,

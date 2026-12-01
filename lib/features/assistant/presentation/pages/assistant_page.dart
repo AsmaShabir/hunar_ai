@@ -6,6 +6,7 @@ import '../../../../core/utils/formatters.dart';
 import '../../../../injection/service_locator.dart';
 import '../../../../core/network/connectivity_service.dart';
 import '../../../../core/widgets/app_toast.dart';
+import '../../../../core/widgets/deadline_picker.dart';
 import '../bloc/assistant_bloc.dart';
 import '../../data/models/chat_message.dart';
 
@@ -253,7 +254,7 @@ class _AssistantViewState extends State<AssistantView> {
     if (cardType == 'PaymentCard') {
       return _buildPaymentCard(data);
     } else if (cardType == 'OrderDraftCard') {
-      return _buildOrderDraftCard(context, data);
+      return _buildOrderDraftCard(context, data, pendingAction);
     } else if (cardType == 'PricingCard') {
       return _buildPricingCard(data);
     } else if (cardType == 'ShoppingListCard') {
@@ -331,7 +332,7 @@ class _AssistantViewState extends State<AssistantView> {
   }
 
   // Order Draft Card (Matching Image 1 & 2)
-  Widget _buildOrderDraftCard(BuildContext context, Map<String, dynamic> data) {
+  Widget _buildOrderDraftCard(BuildContext context, Map<String, dynamic> data, ActionProposal? pendingAction) {
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(18),
@@ -358,11 +359,60 @@ class _AssistantViewState extends State<AssistantView> {
           _buildInfoRow('Quantity', '${data['quantity'] ?? 1}'),
           _buildInfoRow('Customer', data['customer_name'] ?? 'Customer'),
           _buildInfoRow('Customization', data['customization'] ?? 'Standard'),
-          if (DateTime.tryParse('${data['deadline'] ?? ''}') != null)
-            _buildInfoRow('Due', AppFormatters.formatDateTime(DateTime.parse('${data['deadline']}'))),
+          _buildDueRow(context, data, pendingAction),
           _buildInfoRow('Quoted Price', AppFormatters.formatCurrency(data['total_price'] ?? 0)),
           if ((data['advance_payment'] as num? ?? 0) > 0)
             _buildInfoRow('Advance', AppFormatters.formatCurrency(data['advance_payment'] as num)),
+        ],
+      ),
+    );
+  }
+
+  /// Due date/time of an order proposal. The assistant never guesses one: when the customer's
+  /// message did not say, the owner sets it here before the order can be confirmed.
+  Widget _buildDueRow(BuildContext context, Map<String, dynamic> data, ActionProposal? action) {
+    final deadline = DateTime.tryParse('${data['deadline'] ?? ''}');
+    final canEdit = action != null && action.status == 'pending';
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          const SizedBox(
+            width: 110,
+            child: Text('Due', style: TextStyle(fontSize: 13, color: AppColors.textSecondary)),
+          ),
+          Expanded(
+            child: deadline != null
+                ? Text(
+                    AppFormatters.formatDateTime(deadline),
+                    style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: AppColors.textPrimary),
+                  )
+                : const Text(
+                    'Not set',
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: AppColors.errorRed),
+                  ),
+          ),
+          if (canEdit)
+            TextButton(
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              onPressed: () async {
+                final hint = DateTime.tryParse('${data['deadline_hint'] ?? ''}');
+                final picked = await pickDeadline(context, initial: deadline?.toLocal() ?? hint);
+                if (picked != null && context.mounted) {
+                  context.read<AssistantBloc>().add(SetProposalDeadline(actionId: action.id, deadline: picked));
+                }
+              },
+              child: Text(
+                deadline == null ? 'Set date & time' : 'Change',
+                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: AppColors.primaryPlum),
+              ),
+            ),
         ],
       ),
     );
@@ -529,12 +579,17 @@ class _AssistantViewState extends State<AssistantView> {
 
   // Human-in-the-loop Confirmation Button (Matching Image 4)
   Widget _buildActionProposalButton(BuildContext context, ActionProposal action) {
+    // An order cannot be confirmed until it has a due date and time
+    final needsDeadline = action.actionType == 'CREATE_ORDER' &&
+        DateTime.tryParse('${action.payload['deadline'] ?? ''}') == null;
     return Column(
       children: [
         ElevatedButton(
-          onPressed: () {
-            context.read<AssistantBloc>().add(ApproveProposalAction(actionId: action.id));
-          },
+          onPressed: needsDeadline
+              ? null
+              : () {
+                  context.read<AssistantBloc>().add(ApproveProposalAction(actionId: action.id));
+                },
           style: ElevatedButton.styleFrom(
             backgroundColor: AppColors.primaryPlum,
             minimumSize: const Size.fromHeight(50),
@@ -544,6 +599,14 @@ class _AssistantViewState extends State<AssistantView> {
             style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700),
           ),
         ),
+        if (needsDeadline)
+          const Padding(
+            padding: EdgeInsets.only(top: 6),
+            child: Text(
+              'Set the due date & time above to confirm.',
+              style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
+            ),
+          ),
         const SizedBox(height: 6),
         TextButton(
           onPressed: () {
@@ -619,7 +682,11 @@ class _AssistantViewState extends State<AssistantView> {
                   decoration: const InputDecoration(
                     hintText: 'Ask Hunar...',
                     hintStyle: TextStyle(fontSize: 14, color: AppColors.textMuted),
+                    // The app theme gives every field a white fill and outline; this one sits inside its own pill
+                    filled: false,
                     border: InputBorder.none,
+                    enabledBorder: InputBorder.none,
+                    focusedBorder: InputBorder.none,
                     isDense: true,
                     contentPadding: EdgeInsets.symmetric(vertical: 12),
                   ),

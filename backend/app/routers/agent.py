@@ -3,8 +3,9 @@ import datetime
 from fastapi import APIRouter, Depends, HTTPException
 from app.firebase import get_current_business_id
 from app.firestore_db import FirestoreDB, utcnow_iso
+from typing import Optional
 from app.schemas import (
-    AgentChatRequest, AgentChatResponse, AnalyzeOrderRequest
+    AgentChatRequest, AgentChatResponse, AnalyzeOrderRequest, ActionApproveRequest
 )
 from app.agents.coordinator import HunarCoordinatorAgent
 from app.services.business_service import BusinessService
@@ -65,6 +66,7 @@ def get_session(
 @router.post("/actions/{action_id}/approve")
 def approve_action(
     action_id: str,
+    req: Optional[ActionApproveRequest] = None,
     business_id: str = Depends(get_current_business_id)
 ):
     action = FirestoreDB.get_document(business_id, "agent_actions", action_id)
@@ -80,13 +82,18 @@ def approve_action(
 
     try:
         if action_type == "CREATE_ORDER":
+            # The owner may have chosen the due date/time on the proposal card; never guess one.
+            # Validate before anything is written so a rejected approval leaves no side effects.
+            raw_deadline = req.deadline.isoformat() if (req and req.deadline) else payload.get("deadline")
+            if not raw_deadline:
+                raise ValueError("Please choose a due date and time before confirming this order.")
+            deadline = datetime.datetime.fromisoformat(str(raw_deadline).replace("Z", "+00:00"))
+
             cust_id = payload.get("customer_id")
             if not cust_id:
                 cust_id = BusinessService.find_or_create_customer(
                     business_id, payload.get("customer_name"), payload.get("customer_phone")
                 )
-
-            deadline = datetime.datetime.fromisoformat(payload["deadline"].replace("Z", "+00:00"))
             items = [{
                 "product_id": payload.get("product_id"),
                 "product_name": payload.get("product_name"),

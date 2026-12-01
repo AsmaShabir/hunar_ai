@@ -22,8 +22,15 @@ _gemini_retry_at: float = 0.0
 
 GENERIC_PRODUCT_WORDS = {"cake", "cakes", "box", "boxes", "deluxe", "order", "special", "fresh", "custom", "celebration", "baked", "home"}
 NOT_A_NAME = {
-    "cake", "order", "urgent", "sham", "me", "direct", "mujhe", "aap", "hum", "hamein", "assalam",
-    "hello", "thanks", "please", "customer", "walk", "birthday", "happy",
+    "cake", "cakes", "order", "urgent", "sham", "me", "direct", "mujhe", "aap", "hum", "hamein", "assalam",
+    "hello", "thanks", "please", "customer", "walk", "birthday", "happy", "named", "name", "called",
+    "is", "client", "naam",
+}
+# Words that can trail a captured name ("Ahmad of chocolate cake") but are not part of it
+NAME_STOPWORDS = {
+    "of", "for", "ne", "ko", "ka", "ki", "ke", "with", "and", "order", "cake", "cakes", "wants", "needs",
+    "chahiye", "pound", "pounds", "lbs", "kg", "please", "on", "at", "by", "in", "from", "to", "the", "a",
+    "an", "ordered", "has", "wala", "wali", "ne", "se",
 }
 
 
@@ -537,7 +544,16 @@ class HunarCoordinatorAgent:
             qty = float(data.get("quantity") or self._extract_quantity(raw_message) or 1.0)
             cust_name = data.get("customer_name") or self._extract_customer_name(raw_message) or "Walk-in Customer"
             customization = data.get("customization") or self._extract_customization(raw_message)
-            deadline_str = data.get("deadline_iso") or self._extract_deadline_iso(raw_message)
+            # Only use a due date/time the message actually states - never invent one.
+            due_date, due_time = nlu.extract_deadline_parts(raw_message)
+            deadline_str = data.get("deadline_iso")
+            if not deadline_str and due_date and due_time:
+                deadline_str = datetime.datetime(
+                    due_date.year, due_date.month, due_date.day, due_time[0], due_time[1], tzinfo=PKT
+                ).isoformat()
+            missing = [] if deadline_str else (
+                (["due date"] if not due_date else []) + (["due time"] if not due_time else [])
+            )
             delivery_method = data.get("delivery_method") or ("Delivery" if any(w in raw_message.lower() for w in ["deliver", "delivery", "drop", "rider", "bhejna", "pahuncha"]) else "Pickup")
             advance = float(data.get("advance_payment") or 0.0)
 
@@ -554,7 +570,8 @@ class HunarCoordinatorAgent:
                 selling_price = round(cost_estimate / (1.0 - margin), -1)
                 prod_title = prod_name
 
-            self.tools.check_production_capacity(deadline_str)
+            if deadline_str:
+                self.tools.check_production_capacity(deadline_str)
             if prod:
                 self.tools.check_required_materials(prod.get("name"), qty)
 
@@ -566,25 +583,27 @@ class HunarCoordinatorAgent:
                 customization=customization,
                 delivery_method=delivery_method,
                 quoted_price=selling_price / qty,
-                advance_payment=min(advance, selling_price)
+                advance_payment=min(advance, selling_price),
+                deadline_hint=due_date.isoformat() if due_date and not deadline_str else None
             )
 
-            deadline_display = "the coming days"
-            try:
-                deadline_display = datetime.datetime.fromisoformat(deadline_str).strftime("%A %d %b, %I:%M %p")
-            except Exception:
-                pass
+            if deadline_str:
+                due_sentence = f"Due {datetime.datetime.fromisoformat(deadline_str).strftime('%A %d %b, %I:%M %p')}."
+            else:
+                needed = "due date and time" if len(missing) == 2 else missing[0]
+                due_sentence = f"You haven't told me the {needed}, so please set it on the card before confirming."
 
             warnings = proposal.get("warnings") or []
             checks = (
                 "Heads-up: " + " ".join(warnings)
                 if warnings else
-                ("Ingredients and kitchen slot verified." if prod else "No saved recipe for this item, so ingredients weren't checked; kitchen slot looks free.")
+                (("Ingredients and kitchen slot verified." if deadline_str else "Ingredients verified.") if prod
+                 else "No saved recipe for this item, so ingredients weren't checked.")
             )
             reply = (
                 f"I reviewed the order inquiry for {qty:g} × {prod_title} for {cust_name}. "
-                f"Quoted price is Rs. {selling_price:,.0f}, due {deadline_display} ({delivery_method}). "
-                f"{checks} Please review and confirm to save it."
+                f"Quoted price is Rs. {selling_price:,.0f} ({delivery_method}). "
+                f"{due_sentence} {checks}"
             )
 
             return AgentChatResponse(
@@ -594,6 +613,7 @@ class HunarCoordinatorAgent:
                 card_type="OrderDraftCard",
                 card_data=proposal["payload"],
                 executed_tools=self._activity(),
+                missing_information=missing or None,
                 pending_action=AgentActionProposal(
                     id=proposal["proposal_id"],
                     action_type="CREATE_ORDER",
@@ -624,20 +644,31 @@ class HunarCoordinatorAgent:
             if first_name and len(first_name) >= 3 and re.search(rf"\b{re.escape(first_name)}\b", low):
                 return full_name
 
-        def plausible(candidate: str) -> bool:
-            words = candidate.lower().split()
-            return bool(words) and not any(w in NOT_A_NAME or w in nlu.WEEKDAYS or w in nlu.MONTHS for w in words)
+        def clean(candidate: str) -> Optional[str]:
+            """Drop trailing filler ('Ahmad of' -> 'Ahmad') and reject non-names."""
+            words = candidate.split()
+            while words and (words[-1].lower() in NAME_STOPWORDS or words[-1].lower() in nlu.WEEKDAYS or words[-1].lower() in nlu.MONTHS):
+                words.pop()
+            if not words or any(w.lower() in NOT_A_NAME or w.lower() in nlu.WEEKDAYS or w.lower() in nlu.MONTHS for w in words):
+                return None
+            return " ".join(w.capitalize() for w in words)
 
-        # Explicit name markers: "Customer: Ali Raza" or "Client: Sara Ahmed"
-        match = re.search(r'(?:name|customer|naam|client|bhai|baji)\s*[:\-]?\s*([A-Za-z]+(?:\s+[A-Za-z]+)?)', text, re.IGNORECASE)
+        # Explicit markers: "Customer: Ali Raza", "client named Ahmad", "with name Asma", "naam Sara"
+        match = re.search(
+            r"\b(?:customer|client|name|named|naam|called|bhai|baji)\b\s*[:\-]?\s*"
+            r"(?:(?:name|named|naam|is|called)\b\s*[:\-]?\s*)*([A-Za-z]+(?:\s+[A-Za-z]+)?)",
+            text, re.IGNORECASE
+        )
         if match:
-            cand = match.group(1).strip()
-            if plausible(cand):
-                return " ".join(w.capitalize() for w in cand.split())
+            name = clean(match.group(1).strip())
+            if name:
+                return name
 
         match = re.search(r'\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)\s+(?:ne|ko|ka|ki|ke|has|paid|ordered|wants)\b', text)
-        if match and plausible(match.group(1)):
-            return match.group(1).strip()
+        if match:
+            name = clean(match.group(1).strip())
+            if name:
+                return name
 
         match = re.search(r'Happy\s+Birthday\s+([A-Za-z]+)', text, re.IGNORECASE)
         if match:

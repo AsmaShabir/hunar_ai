@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:equatable/equatable.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import '../../data/datasources/assistant_local_store.dart';
 import '../../data/models/chat_message.dart';
 import '../../data/repositories/assistant_repository.dart';
 
@@ -38,6 +39,17 @@ class RejectProposalAction extends AssistantEvent {
   List<Object?> get props => [actionId];
 }
 
+/// The owner picked (or changed) the due date/time on an order proposal.
+class SetProposalDeadline extends AssistantEvent {
+  final String actionId;
+  final DateTime deadline;
+
+  SetProposalDeadline({required this.actionId, required this.deadline});
+
+  @override
+  List<Object?> get props => [actionId, deadline];
+}
+
 class LoadInitialBriefing extends AssistantEvent {}
 
 class ResetAssistantSession extends AssistantEvent {}
@@ -66,8 +78,8 @@ class AssistantSending extends AssistantState {
 }
 
 /// Chat state is kept while the user moves between tabs, but it belongs to exactly one account:
-/// it is cleared whenever the signed-in user changes, and replies that arrive for a previous
-/// account are dropped.
+/// it is cleared from memory whenever the signed-in user changes (replies that arrive for a previous
+/// account are dropped) and saved per account on the device, so signing back in restores it.
 class AssistantBloc extends Bloc<AssistantEvent, AssistantState> {
   final AssistantRepository repository;
   final String? Function() _currentUid;
@@ -106,6 +118,17 @@ class AssistantBloc extends Bloc<AssistantEvent, AssistantState> {
       }
       final epoch = _epoch;
       emit(AssistantSending(messages: state.messages));
+
+      // Bring back this account's earlier conversation (e.g. after signing out and in again)
+      final uid = _ownerUid;
+      final saved = uid == null ? null : await repository.loadHistory(uid);
+      if (epoch != _epoch) return;
+      if (saved != null && saved.messages.isNotEmpty) {
+        _sessionId = saved.sessionId;
+        emit(AssistantIdle(messages: saved.messages));
+        return;
+      }
+
       try {
         final reply = await repository.sendMessage(message: "Assalam o Alaikum", sessionId: _sessionId);
         if (epoch != _epoch) return;
@@ -142,11 +165,11 @@ class AssistantBloc extends Bloc<AssistantEvent, AssistantState> {
         );
         if (epoch != _epoch) return;
         _sessionId = reply.sessionId ?? _sessionId;
-        emit(AssistantIdle(messages: List<ChatMessage>.from(updatedList)..add(reply)));
+        emit(AssistantIdle(messages: List<ChatMessage>.from(state.messages)..add(reply)));
       } catch (e) {
         if (epoch != _epoch) return;
         emit(AssistantIdle(
-          messages: List<ChatMessage>.from(updatedList)
+          messages: List<ChatMessage>.from(state.messages)
             ..add(ChatMessage(
               sender: 'assistant',
               text: "I encountered a network issue reaching the backend server. Please check connection and try again.",
@@ -160,7 +183,11 @@ class AssistantBloc extends Bloc<AssistantEvent, AssistantState> {
       final action = _findAction(event.actionId);
       emit(AssistantSending(messages: state.messages));
       try {
-        final res = await repository.approveAction(event.actionId);
+        final rawDeadline = action?.payload['deadline'];
+        final res = await repository.approveAction(
+          event.actionId,
+          deadline: rawDeadline is String ? DateTime.tryParse(rawDeadline) : null,
+        );
         if (epoch != _epoch) return;
         final confirmationMsg = ChatMessage(
           sender: 'assistant',
@@ -189,6 +216,19 @@ class AssistantBloc extends Bloc<AssistantEvent, AssistantState> {
       }
     });
 
+    on<SetProposalDeadline>((event, emit) {
+      final iso = event.deadline.toUtc().toIso8601String();
+      final updated = state.messages.map((m) {
+        final action = m.pendingAction;
+        if (action == null || action.id != event.actionId) return m;
+        return m.copyWith(
+          pendingAction: action.copyWith(payload: {...action.payload, 'deadline': iso}),
+          cardData: m.cardData == null ? null : {...m.cardData!, 'deadline': iso},
+        );
+      }).toList();
+      emit(state is AssistantSending ? AssistantSending(messages: updated) : AssistantIdle(messages: updated));
+    });
+
     on<RejectProposalAction>((event, emit) async {
       final epoch = _epoch;
       emit(AssistantSending(messages: state.messages));
@@ -206,6 +246,17 @@ class AssistantBloc extends Bloc<AssistantEvent, AssistantState> {
         emit(AssistantIdle(messages: state.messages));
       }
     });
+  }
+
+  @override
+  void onChange(Change<AssistantState> change) {
+    super.onChange(change);
+    final uid = _ownerUid;
+    final next = change.nextState;
+    // Save settled conversations only; a reset (empty list) must never erase the saved chat.
+    if (uid != null && next is AssistantIdle && next.messages.isNotEmpty) {
+      unawaited(repository.saveHistory(uid, ChatHistory(sessionId: _sessionId, messages: next.messages)));
+    }
   }
 
   static String? _firebaseUid() {

@@ -365,6 +365,10 @@ class AgentChatResponse(BaseModel):
     missing_information: Optional[List[str]] = None
     warnings: Optional[List[str]] = None
 
+class ActionApproveRequest(BaseModel):
+    """Optional details the owner supplies when confirming a proposal (e.g. the due date/time)."""
+    deadline: Optional[datetime.datetime] = None
+
 class AnalyzeOrderRequest(BaseModel):
     message: Optional[str] = None
     image_base64: Optional[str] = None

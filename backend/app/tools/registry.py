@@ -153,15 +153,20 @@ class AgentToolRegistry:
         customer_name: str,
         product_name: str,
         quantity: float,
-        deadline_str: str,
+        deadline_str: Optional[str],
         customization: str = "",
         delivery_method: str = "Pickup",
         notes: str = "",
         quoted_price: Optional[float] = None,
         customer_phone: Optional[str] = None,
-        advance_payment: float = 0.0
+        advance_payment: float = 0.0,
+        deadline_hint: Optional[str] = None
     ) -> Dict[str, Any]:
-        """Propose an order for human confirmation."""
+        """
+        Propose an order for human confirmation. `deadline_str` is None when the owner did not say
+        when the order is due: the proposal is then incomplete and the due date/time must be chosen
+        before it can be confirmed (nothing is guessed).
+        """
         customers = FirestoreDB.list_documents(self.business_id, "customers")
         cust = next((c for c in customers if customer_name.lower() in c.get("name", "").lower()), None)
         cust_id = cust.get("id") if cust else None
@@ -174,15 +179,18 @@ class AgentToolRegistry:
         total_price = unit_price * quantity
         estimated_cost = (float(product.get("estimated_cost", 2200.0)) if product else 2200.0) * quantity
 
-        try:
-            deadline = datetime.datetime.fromisoformat(deadline_str)
-        except Exception:
-            deadline = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=2, hours=4)
+        deadline = None
+        if deadline_str:
+            try:
+                deadline = datetime.datetime.fromisoformat(deadline_str)
+            except Exception:
+                deadline = None
 
-        cap_check = BusinessService.check_schedule_capacity(self.business_id, deadline)
         warnings = []
-        if cap_check["has_conflict"]:
-            warnings.append(cap_check["conflict_reason"])
+        if deadline is not None:
+            cap_check = BusinessService.check_schedule_capacity(self.business_id, deadline)
+            if cap_check["has_conflict"]:
+                warnings.append(cap_check["conflict_reason"])
 
         if prod_id:
             mat_check = BusinessService.check_required_materials_for_product(self.business_id, prod_id, quantity)
@@ -199,16 +207,19 @@ class AgentToolRegistry:
             "unit_price": unit_price,
             "total_price": total_price,
             "cost_estimate": estimated_cost,
-            "deadline": deadline.isoformat(),
+            "deadline": deadline.isoformat() if deadline else None,
             "customization": customization,
             "delivery_method": delivery_method,
             "notes": notes
         }
         if advance_payment and advance_payment > 0:
             payload["advance_payment"] = advance_payment
+        if deadline is None and deadline_hint:
+            payload["deadline_hint"] = deadline_hint  # the day was stated but not the time
 
         action_id = str(uuid.uuid4())
-        summary = f"Create Order for {customer_name}: {quantity:.0f}x {product_name} (Rs. {total_price:,.0f}) due {deadline.strftime('%A, %b %d %I:%M %p')}"
+        due_text = deadline.strftime('%A, %b %d %I:%M %p') if deadline else "(due date & time to be set)"
+        summary = f"Create Order for {customer_name}: {quantity:.0f}x {product_name} (Rs. {total_price:,.0f}) due {due_text}"
 
         action_data = {
             "id": action_id,

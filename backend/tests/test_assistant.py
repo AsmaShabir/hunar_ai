@@ -136,7 +136,7 @@ def test_todays_orders_only_lists_orders_due_today(client):
 
 
 def test_order_inquiry_proposal_then_confirm_creates_the_right_order(client):
-    data = chat(client, "tuesday order, stawbeery cake 2 pound")
+    data = chat(client, "tuesday 5pm order, stawbeery cake 2 pound")
     assert data["card_type"] == "OrderDraftCard"
     assert data["pending_action"]["action_type"] == "CREATE_ORDER"
     payload = data["pending_action"]["payload"]
@@ -152,6 +152,64 @@ def test_order_inquiry_proposal_then_confirm_creates_the_right_order(client):
     orders = client.get("/orders").json()
     assert len(orders) == before + 1
     assert any(o["items"][0]["product_name"] == "Fresh Strawberry Cake" for o in orders)
+
+
+def test_due_date_and_time_are_never_invented(client):
+    # No day, no time: the proposal has no deadline and says what is missing
+    data = chat(client, "a strawberry cake , 2 pounds, 3 layers . with name Asma")
+    assert data["pending_action"]["payload"]["deadline"] is None
+    assert data["missing_information"] == ["due date", "due time"]
+    assert "due date and time" in data["reply"]
+    assert data["pending_action"]["payload"]["product_name"] == "Fresh Strawberry Cake"
+    assert data["pending_action"]["payload"]["customer_name"] == "Asma"
+
+    # Day but no time: the day is kept as a hint, the time is still requested
+    data = chat(client, "Mujhe tuesday ko strawberry cake chahiye 2 pound")
+    payload = data["pending_action"]["payload"]
+    assert payload["deadline"] is None and payload["deadline_hint"]
+    assert data["missing_information"] == ["due time"]
+
+    # Time but no day
+    data = chat(client, "chocolate cake 1 pound at 6pm")
+    assert data["pending_action"]["payload"]["deadline"] is None
+    assert data["missing_information"] == ["due date"]
+
+    # Both stated: nothing missing
+    data = chat(client, "chocolate cake 1 pound friday 6pm")
+    assert data["pending_action"]["payload"]["deadline"] and data["missing_information"] is None
+
+
+def test_confirming_without_a_due_date_is_refused_until_one_is_chosen(client):
+    data = chat(client, "create order for client named Ahmad of chocolate cake 1 pound")
+    action_id = data["pending_action"]["id"]
+    customers = len(FirestoreDB.list_documents(BIZ, "customers"))
+    orders = len(client.get("/orders").json())
+
+    refused = client.post(f"/agent/actions/{action_id}/approve")
+    assert refused.status_code == 400 and "due date and time" in refused.json()["detail"]
+    # a refused approval changes nothing (no stray customer, no order)
+    assert len(FirestoreDB.list_documents(BIZ, "customers")) == customers
+    assert len(client.get("/orders").json()) == orders
+
+    chosen = "2030-01-15T17:30:00+00:00"
+    ok = client.post(f"/agent/actions/{action_id}/approve", json={"deadline": chosen})
+    assert ok.status_code == 200, ok.text
+    created = [o for o in client.get("/orders").json() if o["customer_name"] == "Ahmad"]
+    assert len(created) == 1
+    assert datetime.datetime.fromisoformat(created[0]["deadline"]) == datetime.datetime.fromisoformat(chosen)
+
+
+@pytest.mark.parametrize("message,expected", [
+    ("create order for me of client named Ahmad of chocolate cake 1 pound.", "Ahmad"),
+    ("a strawberry cake , 2 pounds, 3 layers . with name Asma", "Asma"),
+    ("Customer: Ali Raza 03217654321 pineapple cake", "Ali Raza"),
+    ("customer name is Sara Khan, 2 pound cake", "Sara Khan"),
+    ("order for naam Hamza cake tomorrow", "Hamza"),
+    ("order for naam Bilal cake tomorrow", "Bilal Ahmed"),  # an existing customer is matched by first name
+])
+def test_customer_name_is_extracted_cleanly(client, message, expected):
+    data = chat(client, message)
+    assert data["pending_action"]["payload"]["customer_name"] == expected
 
 
 def test_order_with_advance_carries_the_advance(client):

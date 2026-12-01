@@ -272,18 +272,18 @@ def _extract_time(text: str) -> Optional[Tuple[int, int]]:
     return hour % 24, minute
 
 
-def extract_deadline(text: str, now: Optional[datetime.datetime] = None) -> datetime.datetime:
+def extract_deadline_parts(
+    text: str, now: Optional[datetime.datetime] = None
+) -> Tuple[Optional[datetime.date], Optional[Tuple[int, int]]]:
     """
-    Resolve a due date/time (PKT, timezone-aware) from free text.
-    The first weekday mentioned wins ('tuesday ... wednesday' -> Tuesday). Defaults: 2 days
-    ahead at 5 pm when nothing is specified.
+    The due date and time the message actually states (PKT). Either part is None when the text
+    does not say it - nothing is guessed, so callers can ask the owner instead of inventing a
+    deadline. The first weekday mentioned wins ('tuesday ... wednesday' -> Tuesday).
     """
     now = (now or datetime.datetime.now(PKT)).astimezone(PKT)
     norm = normalize(text)
     tokens = norm.split()
     time_part = _extract_time(text)
-    hour, minute = time_part if time_part else (17, 0)
-
     target_date: Optional[datetime.date] = None
 
     # 1) Explicit calendar date: '5th dec', 'dec 5'
@@ -306,7 +306,7 @@ def extract_deadline(text: str, now: Optional[datetime.datetime] = None) -> date
             if tok in WEEKDAYS:
                 days_ahead = (WEEKDAYS[tok] - now.weekday()) % 7
                 if days_ahead == 0:
-                    later_today = time_part is not None and (hour, minute) > (now.hour, now.minute)
+                    later_today = time_part is not None and time_part > (now.hour, now.minute)
                     days_ahead = 0 if later_today else 7
                 target_date = now.date() + datetime.timedelta(days=days_ahead)
                 break
@@ -321,9 +321,19 @@ def extract_deadline(text: str, now: Optional[datetime.datetime] = None) -> date
             target_date = now.date()
         elif has(norm, "next week"):
             target_date = now.date() + datetime.timedelta(days=7)
-        else:
-            target_date = now.date() + datetime.timedelta(days=2)
 
+    return target_date, time_part
+
+
+def extract_deadline(text: str, now: Optional[datetime.datetime] = None) -> datetime.datetime:
+    """
+    A complete due datetime (PKT, timezone-aware). Unlike extract_deadline_parts this fills in
+    defaults for anything unstated (2 days ahead at 5 pm), so use it only where a value is required.
+    """
+    now = (now or datetime.datetime.now(PKT)).astimezone(PKT)
+    target_date, time_part = extract_deadline_parts(text, now)
+    target_date = target_date or now.date() + datetime.timedelta(days=2)
+    hour, minute = time_part if time_part else (17, 0)
     return datetime.datetime(target_date.year, target_date.month, target_date.day, hour, minute, tzinfo=PKT)
 
 
@@ -400,7 +410,8 @@ def classify(message: str, has_image: bool = False, catalog_words: Sequence[str]
     # An owner/customer asking for something ("I need strawberry cake on Tuesday") is an inquiry,
     # even when phrased with a question mark. Pure information requests are never inquiries.
     inquiry_override = desire and (product or qty)
-    order_like = creation or (product and (qty or when or desire or order_word)) or (desire and (qty or when))
+    names_customer = has(norm, "customer", "client", "naam", "named", "name")
+    order_like = creation or (product and (qty or when or desire or order_word or names_customer)) or (desire and (qty or when))
 
     # 1. Payments the owner reports ("Ayesha ne 2000 advance diya")
     if has(norm, *PAYMENT_PHRASES) and not is_question and not creation and not inquiry_override:

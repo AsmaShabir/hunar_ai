@@ -4,6 +4,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hunar_ai/core/network/api_client.dart';
 import 'package:hunar_ai/core/theme/app_theme.dart';
+import 'package:hunar_ai/features/assistant/data/datasources/assistant_local_store.dart';
 import 'package:hunar_ai/features/assistant/data/models/chat_message.dart';
 import 'package:hunar_ai/features/assistant/data/repositories/assistant_repository.dart';
 import 'package:hunar_ai/features/assistant/presentation/bloc/assistant_bloc.dart';
@@ -71,6 +72,13 @@ class ScriptedAssistantRepository extends AssistantRepository {
 
   final Map<String, ChatMessage> replies = {};
   Completer<ChatMessage>? hold;
+  DateTime? approvedDeadline;
+
+  @override
+  Future<ChatHistory?> loadHistory(String uid) async => null;
+
+  @override
+  Future<void> saveHistory(String uid, ChatHistory history) async {}
 
   @override
   Future<ChatMessage> sendMessage({required String message, String? sessionId, String? imageBase64}) {
@@ -79,11 +87,14 @@ class ScriptedAssistantRepository extends AssistantRepository {
   }
 
   @override
-  Future<Map<String, dynamic>> approveAction(String actionId) async => {
-        'status': 'success',
-        'message': 'ok',
-        'result': {'order_number': 'HN-0042', 'total': 4000.0},
-      };
+  Future<Map<String, dynamic>> approveAction(String actionId, {DateTime? deadline}) async {
+    approvedDeadline = deadline;
+    return {
+      'status': 'success',
+      'message': 'ok',
+      'result': {'order_number': 'HN-0042', 'total': 4000.0},
+    };
+  }
 }
 
 // ---------------------------------------------------------------- shopping list
@@ -194,8 +205,9 @@ void main() {
   // ---------------------------------------------------------------- assistant
 
   Future<(AssistantBloc, ScriptedAssistantRepository)> pumpAssistant(WidgetTester tester) async {
-    await tester.binding.setSurfaceSize(const Size(390, 844));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
     final repo = ScriptedAssistantRepository();
     final bloc = AssistantBloc(repository: repo, currentUid: () => 'user_a', uidChanges: const Stream<String?>.empty());
     addTearDown(bloc.close);
@@ -252,7 +264,13 @@ void main() {
         'total_price': 4000,
         'deadline': '2026-12-08T17:00:00+05:00',
       },
-      pendingAction: ActionProposal(id: 'act_9', actionType: 'CREATE_ORDER', status: 'pending', summary: 's', payload: const {}),
+      pendingAction: ActionProposal(
+        id: 'act_9',
+        actionType: 'CREATE_ORDER',
+        status: 'pending',
+        summary: 's',
+        payload: const {'deadline': '2026-12-08T17:00:00+05:00'},
+      ),
     );
     bloc.add(SendAssistantMessage(text: 'tuesday order, strawberry cake'));
     await tester.pumpAndSettle();
@@ -278,5 +296,100 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Hunar is thinking...'), findsNothing);
     expect(find.text('done thinking'), findsOneWidget);
+  });
+
+  ChatMessage undatedProposal() => ChatMessage(
+        sender: 'assistant',
+        text: 'I reviewed the order inquiry for 2 × Fresh Strawberry Cake for Asma.',
+        cardType: 'OrderDraftCard',
+        cardData: {
+          'product_name': 'Fresh Strawberry Cake',
+          'quantity': 2.0,
+          'customer_name': 'Asma',
+          'customization': 'Standard',
+          'total_price': 4000,
+          'deadline': null,
+        },
+        pendingAction: ActionProposal(
+          id: 'act_7',
+          actionType: 'CREATE_ORDER',
+          status: 'pending',
+          summary: 's',
+          payload: const {'deadline': null},
+        ),
+      );
+
+  final confirmButton = find.ancestor(
+    of: find.text('Confirm & Save Order'),
+    matching: find.byWidgetPredicate((w) => w is ElevatedButton),
+  );
+
+  testWidgets('an order without a stated day/time shows Not set and cannot be confirmed until one is chosen', (tester) async {
+    final (bloc, repo) = await pumpAssistant(tester);
+    repo.replies['strawberry cake 2 pounds'] = undatedProposal();
+    bloc.add(SendAssistantMessage(text: 'strawberry cake 2 pounds'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Not set'), findsOneWidget);
+    expect(find.text('Set date & time'), findsOneWidget);
+    expect(tester.widget<ElevatedButton>(confirmButton).onPressed, isNull);
+    expect(find.text('Set the due date & time above to confirm.'), findsOneWidget);
+
+    // Choose a date and time with the real pickers
+    await tester.tap(find.text('Set date & time'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('OK')); // date dialog, pre-selected suggestion
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('OK')); // time dialog
+    await tester.pumpAndSettle();
+
+    expect(find.text('Not set'), findsNothing);
+    expect(find.text('Change'), findsOneWidget);
+    expect(tester.widget<ElevatedButton>(confirmButton).onPressed, isNotNull);
+
+    await tester.tap(confirmButton);
+    await tester.pumpAndSettle();
+    expect(repo.approvedDeadline, isNotNull);
+    // the picker's default time (17:00), chosen by the owner; sent as UTC so compare in local time
+    expect(repo.approvedDeadline!.toLocal().hour, 17);
+    expect(find.text('Confirm & Save Order'), findsNothing);
+  });
+
+  testWidgets('cancelling the picker leaves the order without a due date', (tester) async {
+    final (bloc, repo) = await pumpAssistant(tester);
+    repo.replies['x'] = undatedProposal();
+    bloc.add(SendAssistantMessage(text: 'x'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Set date & time'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(find.text('Not set'), findsOneWidget);
+    expect(tester.widget<ElevatedButton>(confirmButton).onPressed, isNull);
+  });
+
+  testWidgets('the assistant input field has no clashing outline or fill', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    final repo = ScriptedAssistantRepository();
+    final bloc = AssistantBloc(repository: repo, currentUid: () => 'user_a', uidChanges: const Stream<String?>.empty());
+    addTearDown(bloc.close);
+    await tester.pumpWidget(MaterialApp(
+      theme: AppTheme.lightTheme, // the real theme is what used to add the white fill + outline
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context).copyWith(textScaler: const TextScaler.linear(0.55)),
+        child: child!,
+      ),
+      home: BlocProvider<AssistantBloc>.value(value: bloc, child: const AssistantView()),
+    ));
+    await tester.pumpAndSettle();
+
+    final field = tester.widget<TextField>(find.byType(TextField));
+    final decoration = field.decoration!;
+    expect(decoration.filled, isFalse);
+    expect(decoration.enabledBorder, InputBorder.none);
+    expect(decoration.focusedBorder, InputBorder.none);
   });
 }

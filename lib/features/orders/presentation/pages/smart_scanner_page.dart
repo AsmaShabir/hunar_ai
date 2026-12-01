@@ -6,6 +6,7 @@ import 'package:image_picker/image_picker.dart';
 import '../../../../core/constants/app_colors.dart';
 import '../../../../core/utils/formatters.dart';
 import '../../../../core/widgets/app_toast.dart';
+import '../../../../core/widgets/deadline_picker.dart';
 import '../../../../injection/service_locator.dart';
 import '../../../assistant/data/repositories/assistant_repository.dart';
 import '../../data/repositories/orders_repository.dart';
@@ -23,6 +24,7 @@ class _SmartScannerPageState extends State<SmartScannerPage> {
   bool _isAnalyzing = false;
   Map<String, dynamic>? _extractedData;
   String? _actionProposalId;
+  DateTime? _deadline; // only what the message stated, or what the owner picked - never guessed
 
   Future<void> _pickImage() async {
     final picker = ImagePicker();
@@ -73,6 +75,7 @@ class _SmartScannerPageState extends State<SmartScannerPage> {
       setState(() {
         _extractedData = Map<String, dynamic>.from(data);
         _actionProposalId = reply.pendingAction?.id;
+        _deadline = DateTime.tryParse(data['deadline']?.toString() ?? '')?.toLocal();
         _isAnalyzing = false;
       });
       if (mounted) {
@@ -88,8 +91,19 @@ class _SmartScannerPageState extends State<SmartScannerPage> {
     }
   }
 
+  Future<void> _chooseDeadline() async {
+    final hint = DateTime.tryParse(_extractedData?['deadline_hint']?.toString() ?? '');
+    final picked = await pickDeadline(context, initial: _deadline ?? hint);
+    if (picked != null && mounted) setState(() => _deadline = picked);
+  }
+
   Future<void> _confirmAndCreateOrder() async {
     if (_extractedData == null) return;
+    final deadline = _deadline;
+    if (deadline == null) {
+      AppToast.showInfo(context, 'Please set the order\'s due date and time first.', title: 'Due date needed');
+      return;
+    }
     setState(() => _isAnalyzing = true);
 
     try {
@@ -97,7 +111,7 @@ class _SmartScannerPageState extends State<SmartScannerPage> {
       if (_actionProposalId != null) {
         try {
           final repo = getIt<AssistantRepository>();
-          await repo.approveAction(_actionProposalId!);
+          await repo.approveAction(_actionProposalId!, deadline: deadline);
           handled = true;
         } catch (_) {
           handled = false;
@@ -106,9 +120,6 @@ class _SmartScannerPageState extends State<SmartScannerPage> {
 
       if (!handled) {
         final ordersRepo = getIt<OrdersRepository>();
-        final deadline = DateTime.tryParse(_extractedData!['deadline']?.toString() ?? '') ??
-            DateTime.now().add(const Duration(days: 2));
-
         final createdOrder = await ordersRepo.createOrder(
           customerName: _extractedData!['customer_name'] ?? 'Customer',
           deadline: deadline,
@@ -267,7 +278,11 @@ class _SmartScannerPageState extends State<SmartScannerPage> {
                     maxLines: 3,
                     style: const TextStyle(fontSize: 14, color: AppColors.textPrimary, height: 1.35),
                     decoration: const InputDecoration(
+                      // The theme gives fields a white fill and outline; here the green card is the field
+                      filled: false,
                       border: InputBorder.none,
+                      enabledBorder: InputBorder.none,
+                      focusedBorder: InputBorder.none,
                       contentPadding: EdgeInsets.zero,
                       isDense: true,
                     ),
@@ -313,7 +328,7 @@ class _SmartScannerPageState extends State<SmartScannerPage> {
                     _buildExtractedRow('Product', _extractedData!['product_name']?.toString() ?? 'Custom Item'),
                     _buildExtractedRow('Quantity / Units', '${_extractedData!['quantity'] ?? 1}'),
                     _buildExtractedRow('Customization / Note', _extractedData!['customization']?.toString() ?? 'Standard'),
-                    _buildExtractedRow('Deadline', _extractedData!['deadline']?.toString() ?? 'Pending confirmation'),
+                    _buildDeadlineRow(),
                     _buildExtractedRow('Customer', _extractedData!['customer_name']?.toString() ?? 'Customer'),
                     _buildExtractedRow(
                       'Recommended Price',
@@ -355,6 +370,45 @@ class _SmartScannerPageState extends State<SmartScannerPage> {
             const SizedBox(height: 30),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _buildDeadlineRow() {
+    final deadline = _deadline;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 5),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Deadline',
+                  style: TextStyle(fontSize: 12, color: AppColors.textSecondary, fontWeight: FontWeight.w500),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  deadline != null ? AppFormatters.formatDateTime(deadline) : 'Not set - please choose',
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                    color: deadline != null ? AppColors.textPrimary : AppColors.errorRed,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          TextButton(
+            onPressed: _chooseDeadline,
+            child: Text(
+              deadline == null ? 'Set date & time' : 'Change',
+              style: const TextStyle(fontWeight: FontWeight.w700, color: AppColors.primaryPlum),
+            ),
+          ),
+        ],
       ),
     );
   }

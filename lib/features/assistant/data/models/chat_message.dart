@@ -16,6 +16,8 @@ class ToolSummary {
       status: json['status'] ?? 'success',
     );
   }
+
+  Map<String, dynamic> toJson() => {'tool_name': toolName, 'summary': summary, 'status': status};
 }
 
 class ActionProposal {
@@ -49,17 +51,27 @@ class ActionProposal {
     );
   }
 
-  ActionProposal copyWith({String? status}) {
+  ActionProposal copyWith({String? status, Map<String, dynamic>? payload}) {
     return ActionProposal(
       id: id,
       actionType: actionType,
       status: status ?? this.status,
       summary: summary,
-      payload: payload,
+      payload: payload ?? this.payload,
       supportingCalculations: supportingCalculations,
       warnings: warnings,
     );
   }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'action_type': actionType,
+        'status': status,
+        'summary': summary,
+        'payload': payload,
+        'supporting_calculations': supportingCalculations,
+        'warnings': warnings,
+      };
 }
 
 class ChatMessage {
@@ -85,12 +97,12 @@ class ChatMessage {
     this.sessionId,
   }) : timestamp = timestamp ?? DateTime.now();
 
-  ChatMessage copyWith({ActionProposal? pendingAction}) {
+  ChatMessage copyWith({ActionProposal? pendingAction, Map<String, dynamic>? cardData}) {
     return ChatMessage(
       sender: sender,
       text: text,
       cardType: cardType,
-      cardData: cardData,
+      cardData: cardData ?? this.cardData,
       executedTools: executedTools,
       pendingAction: pendingAction ?? this.pendingAction,
       suggestions: suggestions,
@@ -113,6 +125,38 @@ class ChatMessage {
           ? ActionProposal.fromJson(Map<String, dynamic>.from(json['pending_action']))
           : null,
       suggestions: (json['suggestions'] as List?)?.map((e) => e.toString()).toList() ?? [],
+      sessionId: json['session_id']?.toString(),
+    );
+  }
+
+  /// Local persistence format (the API response uses [ChatMessage.fromAssistantResponse]).
+  Map<String, dynamic> toJson() => {
+        'sender': sender,
+        'text': text,
+        'card_type': cardType,
+        'card_data': cardData,
+        'executed_tools': executedTools.map((t) => t.toJson()).toList(),
+        'pending_action': pendingAction?.toJson(),
+        'suggestions': suggestions,
+        'timestamp': timestamp.toIso8601String(),
+        'session_id': sessionId,
+      };
+
+  factory ChatMessage.fromJson(Map<String, dynamic> json) {
+    return ChatMessage(
+      sender: json['sender'] ?? 'assistant',
+      text: json['text'] ?? '',
+      cardType: json['card_type'],
+      cardData: json['card_data'] != null ? Map<String, dynamic>.from(json['card_data']) : null,
+      executedTools: (json['executed_tools'] as List?)
+              ?.map((e) => ToolSummary.fromJson(Map<String, dynamic>.from(e)))
+              .toList() ??
+          [],
+      pendingAction: json['pending_action'] != null
+          ? ActionProposal.fromJson(Map<String, dynamic>.from(json['pending_action']))
+          : null,
+      suggestions: (json['suggestions'] as List?)?.map((e) => e.toString()).toList() ?? [],
+      timestamp: DateTime.tryParse(json['timestamp']?.toString() ?? ''),
       sessionId: json['session_id']?.toString(),
     );
   }

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hunar_ai/core/network/api_client.dart';
+import 'package:hunar_ai/features/assistant/data/datasources/assistant_local_store.dart';
 import 'package:hunar_ai/features/assistant/data/models/chat_message.dart';
 import 'package:hunar_ai/features/assistant/data/repositories/assistant_repository.dart';
 import 'package:hunar_ai/features/assistant/presentation/bloc/assistant_bloc.dart';
@@ -12,6 +13,14 @@ class FakeAssistantRepository extends AssistantRepository {
   final List<String?> sessionIdsSeen = [];
   Completer<ChatMessage>? pendingReply;
   Object? approveError;
+  DateTime? approvedDeadline;
+  final Map<String, ChatHistory> stored = {}; // stands in for the on-device store, keyed by account
+
+  @override
+  Future<ChatHistory?> loadHistory(String uid) async => stored[uid];
+
+  @override
+  Future<void> saveHistory(String uid, ChatHistory history) async => stored[uid] = history;
 
   @override
   Future<ChatMessage> sendMessage({required String message, String? sessionId, String? imageBase64}) {
@@ -21,8 +30,9 @@ class FakeAssistantRepository extends AssistantRepository {
   }
 
   @override
-  Future<Map<String, dynamic>> approveAction(String actionId) async {
+  Future<Map<String, dynamic>> approveAction(String actionId, {DateTime? deadline}) async {
     if (approveError != null) throw approveError!;
+    approvedDeadline = deadline;
     return {
       'status': 'success',
       'message': "Action 'CREATE_ORDER' successfully approved and executed.",
@@ -34,15 +44,17 @@ class FakeAssistantRepository extends AssistantRepository {
   Future<Map<String, dynamic>> rejectAction(String actionId) async => {'status': 'success'};
 }
 
-ChatMessage proposalMessage() => ChatMessage(
+ChatMessage proposalMessage({String? deadline}) => ChatMessage(
       sender: 'assistant',
       text: 'proposal',
+      cardType: 'OrderDraftCard',
+      cardData: {'product_name': 'Cake', 'deadline': deadline},
       pendingAction: ActionProposal(
         id: 'act_1',
         actionType: 'CREATE_ORDER',
         status: 'pending',
         summary: 's',
-        payload: const {},
+        payload: {'deadline': deadline},
       ),
     );
 
@@ -171,6 +183,86 @@ void main() {
     seeded.add(RejectProposalAction(actionId: 'act_1'));
     await settle();
     expect(seeded.state.messages.first.pendingAction!.status, 'rejected');
+  });
+
+  test('the chat comes back after signing out and signing in again as the same account', () async {
+    bloc.add(LoadInitialBriefing());
+    await settle();
+    bloc.add(SendAssistantMessage(text: 'my question'));
+    await settle();
+    expect(bloc.state.messages.length, 3);
+    final callsBefore = repo.sessionIdsSeen.length;
+
+    // sign out
+    uid = null;
+    auth.add(null);
+    await settle();
+    expect(bloc.state.messages, isEmpty);
+    // the saved conversation must survive the sign-out
+    expect(repo.stored['user_a']!.messages.length, 3);
+
+    // sign in again as the same account and open the assistant tab
+    uid = 'user_a';
+    auth.add('user_a');
+    await settle();
+    bloc.add(LoadInitialBriefing());
+    await settle();
+    expect(bloc.state.messages.map((m) => m.text), contains('reply to: my question'));
+    expect(bloc.state.messages.length, 3);
+    expect(repo.sessionIdsSeen.length, callsBefore); // restored, not greeted again
+  });
+
+  test('another account never receives the first account\'s saved chat', () async {
+    bloc.add(LoadInitialBriefing());
+    await settle();
+    bloc.add(SendAssistantMessage(text: 'private question'));
+    await settle();
+
+    uid = 'user_b';
+    auth.add('user_b');
+    await settle();
+    bloc.add(LoadInitialBriefing());
+    await settle();
+    expect(bloc.state.messages.any((m) => m.text.contains('private question')), isFalse);
+    expect(repo.stored['user_a']!.messages.any((m) => m.text.contains('private question')), isTrue);
+    expect(repo.stored['user_b']!.messages.length, 1); // only its own greeting
+  });
+
+  test('choosing a due date updates the proposal and is sent when confirming', () async {
+    final seeded = SeededAssistantBloc(repository: repo, seed: [proposalMessage()]);
+    addTearDown(seeded.close);
+    final due = DateTime.utc(2030, 1, 15, 12, 30);
+
+    seeded.add(SetProposalDeadline(actionId: 'act_1', deadline: due));
+    await settle();
+    final msg = seeded.state.messages.first;
+    expect(msg.cardData!['deadline'], due.toIso8601String());
+    expect(msg.pendingAction!.payload['deadline'], due.toIso8601String());
+
+    seeded.add(ApproveProposalAction(actionId: 'act_1'));
+    await settle();
+    expect(repo.approvedDeadline, due);
+    expect(seeded.state.messages.first.pendingAction!.status, 'executed');
+  });
+
+  test('chat messages survive a JSON round trip including proposals and cards', () {
+    final original = ChatMessage(
+      sender: 'assistant',
+      text: 'hello',
+      cardType: 'OrderDraftCard',
+      cardData: const {'product_name': 'Cake', 'deadline': null},
+      executedTools: [ToolSummary(toolName: 't', summary: 'did a thing')],
+      pendingAction: ActionProposal(id: 'a', actionType: 'CREATE_ORDER', status: 'pending', summary: 's', payload: const {'x': 1}),
+      suggestions: const ['one'],
+      sessionId: 'sess_1',
+    );
+    final copy = ChatMessage.fromJson(original.toJson());
+    expect(copy.text, 'hello');
+    expect(copy.cardData!['product_name'], 'Cake');
+    expect(copy.executedTools.single.summary, 'did a thing');
+    expect(copy.pendingAction!.id, 'a');
+    expect(copy.pendingAction!.payload['x'], 1);
+    expect(copy.sessionId, 'sess_1');
   });
 
   test('ChatMessage parses session id and shopping list items parse manual flag', () {

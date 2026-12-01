@@ -60,6 +60,30 @@ class InventoryRepository {
     return ShoppingListModel.fromJson(response.data);
   }
 
+  /// Adds an item by hand and returns the refreshed list (manual items persist across refreshes).
+  Future<ShoppingListModel> addManualShoppingItem({
+    required String name,
+    required double quantity,
+    required String unit,
+    double cost = 0.0,
+  }) async {
+    final response = await apiClient.post(
+      '${ApiEndpoints.shoppingLists}/items',
+      data: {
+        'material_name': name,
+        'quantity': quantity,
+        'unit': unit,
+        'estimated_cost': cost,
+      },
+    );
+    return ShoppingListModel.fromJson(Map<String, dynamic>.from(response.data['shopping_list']));
+  }
+
+  Future<ShoppingListModel> removeManualShoppingItem(int itemId) async {
+    final response = await apiClient.delete('${ApiEndpoints.shoppingLists}/items/$itemId');
+    return ShoppingListModel.fromJson(Map<String, dynamic>.from(response.data['shopping_list']));
+  }
+
   Future<void> adjustStock({
     required int itemId,
     required String movementType,

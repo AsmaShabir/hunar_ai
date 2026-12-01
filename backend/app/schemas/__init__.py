@@ -282,6 +282,7 @@ class ShoppingListItemResponse(BaseModel):
     unit: str
     estimated_cost: float
     is_purchased: bool
+    is_manual: bool = False
     model_config = ConfigDict(from_attributes=True)
 
 class ShoppingListResponse(BaseModel):

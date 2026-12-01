@@ -158,7 +158,8 @@ class AgentToolRegistry:
         delivery_method: str = "Pickup",
         notes: str = "",
         quoted_price: Optional[float] = None,
-        customer_phone: Optional[str] = None
+        customer_phone: Optional[str] = None,
+        advance_payment: float = 0.0
     ) -> Dict[str, Any]:
         """Propose an order for human confirmation."""
         customers = FirestoreDB.list_documents(self.business_id, "customers")
@@ -203,6 +204,8 @@ class AgentToolRegistry:
             "delivery_method": delivery_method,
             "notes": notes
         }
+        if advance_payment and advance_payment > 0:
+            payload["advance_payment"] = advance_payment
 
         action_id = str(uuid.uuid4())
         summary = f"Create Order for {customer_name}: {quantity:.0f}x {product_name} (Rs. {total_price:,.0f}) due {deadline.strftime('%A, %b %d %I:%M %p')}"

@@ -14,8 +14,8 @@ class AssistantPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return BlocProvider(
-      create: (context) => getIt<AssistantBloc>()..add(LoadInitialBriefing()),
+    return BlocProvider.value(
+      value: getIt<AssistantBloc>(),
       child: const AssistantView(),
     );
   }
@@ -32,6 +32,21 @@ class _AssistantViewState extends State<AssistantView> {
   final TextEditingController _textController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
 
+  @override
+  void initState() {
+    super.initState();
+    // Starts (or keeps) the conversation for the signed-in account; the bloc ignores this when
+    // a conversation for the same account already exists.
+    context.read<AssistantBloc>().add(LoadInitialBriefing());
+  }
+
+  @override
+  void dispose() {
+    _textController.dispose();
+    _scrollController.dispose();
+    super.dispose();
+  }
+
   void _scrollToBottom() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_scrollController.hasClients) {
@@ -46,6 +61,7 @@ class _AssistantViewState extends State<AssistantView> {
 
   void _sendMessage(String text) {
     if (text.trim().isEmpty) return;
+    if (context.read<AssistantBloc>().state.isSending) return;
     final isOnline = getIt<ConnectivityService>().isOnline;
     if (!isOnline) {
       AppToast.showInfo(
@@ -340,9 +356,13 @@ class _AssistantViewState extends State<AssistantView> {
           const SizedBox(height: 14),
           _buildInfoRow('Product', data['product_name'] ?? 'Custom item'),
           _buildInfoRow('Quantity', '${data['quantity'] ?? 1}'),
-          _buildInfoRow('Customer', data['customer_name'] ?? 'Direct Customer'),
+          _buildInfoRow('Customer', data['customer_name'] ?? 'Customer'),
           _buildInfoRow('Customization', data['customization'] ?? 'Standard'),
+          if (DateTime.tryParse('${data['deadline'] ?? ''}') != null)
+            _buildInfoRow('Due', AppFormatters.formatDateTime(DateTime.parse('${data['deadline']}'))),
           _buildInfoRow('Quoted Price', AppFormatters.formatCurrency(data['total_price'] ?? 0)),
+          if ((data['advance_payment'] as num? ?? 0) > 0)
+            _buildInfoRow('Advance', AppFormatters.formatCurrency(data['advance_payment'] as num)),
         ],
       ),
     );
@@ -373,6 +393,10 @@ class _AssistantViewState extends State<AssistantView> {
 
   Widget _buildShoppingListCard(BuildContext context, Map<String, dynamic> data) {
     final items = (data['items'] as List?) ?? [];
+    final totalCost = (data['estimated_total_cost'] ?? data['total_estimated_cost'] ?? 0) as num;
+    num shortageOf(dynamic it) => (it['shortage_quantity'] ?? it['shortage'] ?? 0) as num;
+    String fmt(num n) => n % 1 == 0 ? n.toInt().toString() : n.toStringAsFixed(1);
+
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(18),
@@ -388,20 +412,44 @@ class _AssistantViewState extends State<AssistantView> {
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               const Text('Required Ingredients', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
-              Text(AppFormatters.formatCurrency(data['total_estimated_cost'] ?? 0), style: const TextStyle(fontWeight: FontWeight.bold, color: AppColors.primaryPlum)),
+              if (totalCost > 0)
+                Text(AppFormatters.formatCurrency(totalCost), style: const TextStyle(fontWeight: FontWeight.bold, color: AppColors.primaryPlum)),
             ],
           ),
           const SizedBox(height: 10),
-          ...items.take(4).map((it) => Padding(
-                padding: const EdgeInsets.symmetric(vertical: 4),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text('• ${it['name']}', style: const TextStyle(fontSize: 13)),
-                    Text('${it['shortage']} ${it['unit']}', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
-                  ],
-                ),
-              )),
+          ...items.take(5).map((it) {
+            final short = shortageOf(it);
+            final unit = it['unit'] ?? '';
+            final need = it['required_quantity'];
+            return Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: Text(
+                      '• ${it['material_name'] ?? it['name'] ?? 'Item'}${need is num ? '  (need ${fmt(need)} $unit)' : ''}',
+                      style: const TextStyle(fontSize: 13),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    short > 0 ? 'Buy ${fmt(short)} $unit' : 'In stock ✓',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: short > 0 ? AppColors.errorRed : AppColors.successEmerald,
+                    ),
+                  ),
+                ],
+              ),
+            );
+          }),
+          if (items.length > 5)
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Text('+ ${items.length - 5} more', style: const TextStyle(fontSize: 12, color: AppColors.textSecondary)),
+            ),
           const SizedBox(height: 12),
           OutlinedButton(
             onPressed: () => context.push('/shopping-list'),

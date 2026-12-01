@@ -41,6 +41,25 @@ class _BusinessSetupPageState extends State<BusinessSetupPage> {
     if (user?.displayName != null && user!.displayName!.isNotEmpty) {
       _ownerController.text = user.displayName!;
     }
+    try {
+      final client = getIt<ApiClient>();
+      client.get('/business/profile').then((res) {
+        if (mounted && res.data != null) {
+          final d = res.data;
+          if (d['business_name'] != null && d['business_name'] != 'My Business') {
+            setState(() {
+              _businessController.text = d['business_name'];
+              if (d['owner_name'] != null && d['owner_name'] != 'Business Owner') {
+                _ownerController.text = d['owner_name'];
+              }
+              if (d['city'] != null) {
+                _cityController.text = d['city'];
+              }
+            });
+          }
+        }
+      }).catchError((_) {});
+    } catch (_) {}
   }
 
   @override

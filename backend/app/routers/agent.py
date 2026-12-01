@@ -27,7 +27,8 @@ def analyze_order(
     if not req.message and not req.image_base64:
         raise HTTPException(status_code=400, detail="Please provide a customer message or upload an inquiry image.")
     agent = HunarCoordinatorAgent(business_id=business_id)
-    return agent.process_message(message=req.message or "", image_base64=req.image_base64)
+    # The scanner always means "turn this customer message/screenshot into an order proposal"
+    return agent.process_message(message=req.message or "", image_base64=req.image_base64, force_intent="ORDER_PROPOSAL")
 
 @router.get("/sessions")
 def list_sessions(business_id: str = Depends(get_current_business_id)):
@@ -81,15 +82,9 @@ def approve_action(
         if action_type == "CREATE_ORDER":
             cust_id = payload.get("customer_id")
             if not cust_id:
-                cust_name = payload.get("customer_name", "Customer")
-                all_custs = FirestoreDB.list_documents(business_id, "customers")
-                cust_id = len(all_custs) + 1
-                FirestoreDB.save_document(business_id, "customers", str(cust_id), {
-                    "id": cust_id,
-                    "name": cust_name,
-                    "phone_optional": payload.get("customer_phone"),
-                    "created_at": utcnow_iso()
-                })
+                cust_id = BusinessService.find_or_create_customer(
+                    business_id, payload.get("customer_name"), payload.get("customer_phone")
+                )
 
             deadline = datetime.datetime.fromisoformat(payload["deadline"].replace("Z", "+00:00"))
             items = [{

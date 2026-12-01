@@ -42,6 +42,7 @@ class _PricingCalculatorPageState extends State<PricingCalculatorPage> {
         labourCost: lbr,
         desiredMargin: _desiredMargin,
       );
+      if (!mounted) return;
       setState(() {
         _result = res;
       });

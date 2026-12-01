@@ -7,6 +7,8 @@ import '../../../../core/widgets/hunar_logo.dart';
 import '../../../../core/widgets/app_toast.dart';
 import '../../../../injection/service_locator.dart';
 import '../../../../core/network/api_client.dart';
+import '../../../assistant/presentation/bloc/assistant_bloc.dart';
+import '../../../../core/database/local_database.dart';
 
 class ProfilePage extends StatefulWidget {
   const ProfilePage({super.key});
@@ -145,6 +147,8 @@ class _ProfilePageState extends State<ProfilePage> {
     if (confirmed == true && context.mounted) {
       try {
         await FirebaseAuth.instance.signOut();
+        getIt<AssistantBloc>().add(ResetAssistantSession());
+        await LocalDatabase.instance.clearAllData();
         final prefs = await SharedPreferences.getInstance();
         await prefs.remove('hunar_setup_completed');
         if (context.mounted) context.go('/auth');

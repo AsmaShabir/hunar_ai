@@ -4,7 +4,7 @@ class ApiEndpoints {
   // On Android emulator: http://10.0.2.2:8000
   static const String defaultBaseUrl = String.fromEnvironment(
     'API_BASE_URL',
-    defaultValue: 'http://127.0.0.1:8000',
+    defaultValue: 'https://hunar-ai-jet.vercel.app',
   );
 
   static const String health = '/health';

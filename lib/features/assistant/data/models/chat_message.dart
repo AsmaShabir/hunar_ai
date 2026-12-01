@@ -48,6 +48,18 @@ class ActionProposal {
       warnings: (json['warnings'] as List?)?.map((e) => e.toString()).toList(),
     );
   }
+
+  ActionProposal copyWith({String? status}) {
+    return ActionProposal(
+      id: id,
+      actionType: actionType,
+      status: status ?? this.status,
+      summary: summary,
+      payload: payload,
+      supportingCalculations: supportingCalculations,
+      warnings: warnings,
+    );
+  }
 }
 
 class ChatMessage {
@@ -59,6 +71,7 @@ class ChatMessage {
   final ActionProposal? pendingAction;
   final List<String> suggestions;
   final DateTime timestamp;
+  final String? sessionId;
 
   ChatMessage({
     required this.sender,
@@ -69,7 +82,22 @@ class ChatMessage {
     this.pendingAction,
     this.suggestions = const [],
     DateTime? timestamp,
+    this.sessionId,
   }) : timestamp = timestamp ?? DateTime.now();
+
+  ChatMessage copyWith({ActionProposal? pendingAction}) {
+    return ChatMessage(
+      sender: sender,
+      text: text,
+      cardType: cardType,
+      cardData: cardData,
+      executedTools: executedTools,
+      pendingAction: pendingAction ?? this.pendingAction,
+      suggestions: suggestions,
+      timestamp: timestamp,
+      sessionId: sessionId,
+    );
+  }
 
   factory ChatMessage.fromAssistantResponse(Map<String, dynamic> json) {
     return ChatMessage(
@@ -85,6 +113,7 @@ class ChatMessage {
           ? ActionProposal.fromJson(Map<String, dynamic>.from(json['pending_action']))
           : null,
       suggestions: (json['suggestions'] as List?)?.map((e) => e.toString()).toList() ?? [],
+      sessionId: json['session_id']?.toString(),
     );
   }
 }

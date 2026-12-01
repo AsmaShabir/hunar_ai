@@ -73,5 +73,5 @@ def check_capacity(
     req: ScheduleCheckRequest,
     business_id: str = Depends(get_current_business_id)
 ):
-    res = BusinessService.check_schedule_capacity(business_id, req.target_date, req.duration_minutes)
+    res = BusinessService.check_schedule_capacity(business_id, req.deadline, req.duration_minutes)
     return ScheduleCheckResponse(**res)

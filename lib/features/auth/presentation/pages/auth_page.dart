@@ -7,6 +7,8 @@ import '../../../../core/widgets/hunar_logo.dart';
 import '../../../../core/widgets/app_toast.dart';
 import '../../../../injection/service_locator.dart';
 import '../../../../core/network/api_client.dart';
+import '../../../assistant/presentation/bloc/assistant_bloc.dart';
+import '../../../../core/database/local_database.dart';
 
 class AuthPage extends StatefulWidget {
   const AuthPage({super.key});
@@ -39,6 +41,20 @@ class _AuthPageState extends State<AuthPage> with SingleTickerProviderStateMixin
     super.dispose();
   }
 
+  /// Cached orders, customers and the assistant chat belong to one account. When a different
+  /// account signs in, wipe what the previous one left on this device.
+  Future<void> _prepareForAccount() async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null) return;
+    final prefs = await SharedPreferences.getInstance();
+    final lastUid = prefs.getString('hunar_last_uid');
+    if (lastUid != null && lastUid != uid) {
+      await LocalDatabase.instance.clearAllData();
+    }
+    await prefs.setString('hunar_last_uid', uid);
+    getIt<AssistantBloc>().add(ResetAssistantSession());
+  }
+
   Future<void> _handleAuth(bool isSignUp) async {
     final email = _emailController.text.trim();
     final password = _passwordController.text.trim();
@@ -65,6 +81,7 @@ class _AuthPageState extends State<AuthPage> with SingleTickerProviderStateMixin
           email: email,
           password: password,
         );
+        await _prepareForAccount();
         if (name.isNotEmpty) {
           await userCred.user?.updateDisplayName(name);
           try {
@@ -90,9 +107,10 @@ class _AuthPageState extends State<AuthPage> with SingleTickerProviderStateMixin
           email: email,
           password: password,
         );
+        await _prepareForAccount();
 
         final prefs = await SharedPreferences.getInstance();
-        final setupDone = prefs.getBool('hunar_setup_completed') ?? false;
+        await prefs.setBool('hunar_setup_completed', true);
 
         if (mounted) {
           AppToast.showSuccess(
@@ -100,12 +118,7 @@ class _AuthPageState extends State<AuthPage> with SingleTickerProviderStateMixin
             'Welcome back to Hunar AI!',
             title: 'Signed In',
           );
-
-          if (setupDone) {
-            context.go('/dashboard');
-          } else {
-            context.go('/business-setup');
-          }
+          context.go('/dashboard');
         }
       }
     } on FirebaseAuthException catch (e) {

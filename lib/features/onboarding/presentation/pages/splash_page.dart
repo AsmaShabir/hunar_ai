@@ -40,19 +40,20 @@ class _SplashPageState extends State<SplashPage> with SingleTickerProviderStateM
     _timer = Timer(const Duration(milliseconds: 2200), () async {
       if (!mounted) return;
       final prefs = await SharedPreferences.getInstance();
-      final setupDone = prefs.getBool('hunar_setup_completed') ?? false;
       final onboardingSeen = prefs.getBool('hunar_onboarding_seen') ?? false;
       final currentUser = FirebaseAuth.instance.currentUser;
 
       if (!mounted) return;
 
       if (currentUser != null) {
-        // User is logged in — directly go to Home / Dashboard (or finish business setup if incomplete)
-        if (setupDone) {
-          context.go('/dashboard');
-        } else {
-          context.go('/business-setup');
+        // User is logged in — directly go to Home / Dashboard
+        await prefs.setBool('hunar_setup_completed', true);
+        // Remember whose cached data is on this device (used to wipe it if another account signs in)
+        if (prefs.getString('hunar_last_uid') == null) {
+          await prefs.setString('hunar_last_uid', currentUser.uid);
         }
+        if (!mounted) return;
+        context.go('/dashboard');
       } else {
         // Not logged in — new users see onboarding once, then auth
         if (!onboardingSeen) {

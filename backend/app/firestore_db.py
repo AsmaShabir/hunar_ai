@@ -16,9 +16,13 @@ class FirestoreDB:
     Falls back gracefully to an in-memory store if Firestore is not authenticated locally.
     """
     _local_store: Dict[str, Dict[str, Dict[str, Any]]] = {}
+    _mock_mode: bool = False
 
     @classmethod
     def _get_collection(cls, business_id: str, collection_name: str):
+        import os
+        if cls._mock_mode or os.environ.get("HUNAR_TEST_MOCK_FIRESTORE") == "1":
+            return None
         client = get_firestore_client()
         if client:
             try:

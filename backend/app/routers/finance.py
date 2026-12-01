@@ -37,7 +37,8 @@ def _format_expense(e: dict) -> dict:
         "expense_date": e.get("expense_date", utcnow_iso()),
         "linked_order_id": e.get("linked_order_id"),
         "accounting_type": e.get("accounting_type", "Operational"),
-        "notes": e.get("notes")
+        "notes": e.get("notes"),
+        "created_at": e.get("created_at", utcnow_iso())
     }
 
 @router.get("/summary", response_model=FinanceSummaryResponse)
@@ -53,7 +54,7 @@ def get_finance_summary(business_id: str = Depends(get_current_business_id)):
 
     return FinanceSummaryResponse(
         total_sales=dash["monthly_revenue"],
-        cash_received=dash["monthly_revenue"] - dash["unpaid_amount"],
+        cash_received=dash["cash_received"],
         outstanding_balance=dash["unpaid_amount"],
         total_expenses=total_exp,
         estimated_gross_profit=dash["monthly_profit"],

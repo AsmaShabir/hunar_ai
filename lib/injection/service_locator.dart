@@ -61,7 +61,7 @@ void setupServiceLocator() {
   getIt.registerFactory<DashboardBloc>(
     () => DashboardBloc(repository: getIt<DashboardRepository>()),
   );
-  getIt.registerFactory<AssistantBloc>(
+  getIt.registerLazySingleton<AssistantBloc>(
     () => AssistantBloc(repository: getIt<AssistantRepository>()),
   );
   getIt.registerFactory<OrdersBloc>(

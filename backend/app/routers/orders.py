@@ -74,15 +74,8 @@ def create_manual_order(
 ):
     cust_id = req.customer_id
     if not cust_id:
-        # Create customer in Firestore
-        all_custs = FirestoreDB.list_documents(business_id, "customers")
-        cust_id = len(all_custs) + 1
-        FirestoreDB.save_document(business_id, "customers", str(cust_id), {
-            "id": cust_id,
-            "name": req.customer_name or "Walk-in Customer",
-            "phone_optional": req.customer_phone,
-            "created_at": utcnow_iso()
-        })
+        # Reuse the customer with this name (or create one) so repeat customers are not duplicated
+        cust_id = BusinessService.find_or_create_customer(business_id, req.customer_name, req.customer_phone)
 
     items_data = [item.model_dump() for item in req.items]
     order_data = BusinessService.create_order(

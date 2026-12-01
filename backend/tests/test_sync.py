@@ -6,14 +6,18 @@ from app.services.seed_data import seed_demo_data
 from app.firestore_db import FirestoreDB
 
 TEST_SYNC_BIZ = "test_sandbox_sync_biz"
-app.dependency_overrides[get_current_business_id] = lambda: TEST_SYNC_BIZ
 client = TestClient(app)
 
 @pytest.fixture(scope="module", autouse=True)
 def init_data():
+    app.dependency_overrides[get_current_business_id] = lambda: TEST_SYNC_BIZ
+    FirestoreDB._mock_mode = True
+    FirestoreDB._local_store.clear()
     seed_demo_data(TEST_SYNC_BIZ, reset=True)
     yield
     FirestoreDB.clear_business_data(TEST_SYNC_BIZ)
+    FirestoreDB._mock_mode = False
+    app.dependency_overrides.pop(get_current_business_id, None)
 
 def test_sync_push_and_idempotency():
     op_id = "op-uuid-12345"

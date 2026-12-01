@@ -1,14 +1,31 @@
 import os
 import json
 import re
+import time
 import datetime
 import uuid
+from collections import Counter
 from typing import Dict, Any, List, Optional, Tuple
 
 from app.config import settings
 from app.firestore_db import FirestoreDB, utcnow_iso
 from app.tools.registry import AgentToolRegistry
 from app.schemas import AgentChatResponse, AgentActionProposal, ToolActivitySummary
+from app.services.business_service import BusinessService
+from app.agents import intent as nlu
+from app.agents.intent import PKT, PIPELINE_STATUSES, REQUIREMENT_STATUSES
+
+# After Gemini fails (no billing, quota, network) skip it for a while instead of paying a
+# failed round trip on every message.
+GEMINI_RETRY_SECONDS = 300
+_gemini_retry_at: float = 0.0
+
+GENERIC_PRODUCT_WORDS = {"cake", "cakes", "box", "boxes", "deluxe", "order", "special", "fresh", "custom", "celebration", "baked", "home"}
+NOT_A_NAME = {
+    "cake", "order", "urgent", "sham", "me", "direct", "mujhe", "aap", "hum", "hamein", "assalam",
+    "hello", "thanks", "please", "customer", "walk", "birthday", "happy",
+}
+
 
 class HunarCoordinatorAgent:
 
@@ -31,8 +48,10 @@ class HunarCoordinatorAgent:
     def process_message(
         self,
         message: str,
-        image_base64: Optional[str] = None
+        image_base64: Optional[str] = None,
+        force_intent: Optional[str] = None
     ) -> AgentChatResponse:
+        global _gemini_retry_at
         # Save user message to Firestore
         msg_id = f"msg_{uuid.uuid4().hex[:8]}"
         FirestoreDB.save_document(self.business_id, "agent_messages", msg_id, {
@@ -43,20 +62,28 @@ class HunarCoordinatorAgent:
             "created_at": utcnow_iso()
         })
 
-        # Attempt Gemini API if configured
-        api_key = settings.GOOGLE_API_KEY or os.environ.get("GOOGLE_API_KEY")
-        if api_key and not api_key.startswith("your_"):
-            try:
-                response = self._run_gemini_agent(message, image_base64)
-                self._save_assistant_reply(response)
-                return response
-            except Exception as e:
-                print(f"[Gemini Agent Note] {e} -> running dynamic Firestore agent engine.")
+        # Business questions and requests are answered by the data-grounded engine below.
+        response = self._run_dynamic_agent(message, image_base64, force_intent=force_intent)
 
-        # Real dynamic semantic agent engine querying Firestore
-        response = self._run_dynamic_agent(message, image_base64)
+        # Only open-ended chat the engine has no rule for goes to Gemini. Its text can never
+        # carry an action button, and recognised intents never pay for a Gemini round trip.
+        if response.intent == "GENERAL_ASSISTANCE" and self._gemini_enabled():
+            if time.monotonic() >= _gemini_retry_at:
+                try:
+                    response = self._run_gemini_agent(message, image_base64, fallback=response)
+                except Exception as e:
+                    _gemini_retry_at = time.monotonic() + GEMINI_RETRY_SECONDS
+                    note = f"Gemini API returned: {e}. Processed transparently using local business reasoning engine."
+                    print(f"[Gemini Agent Note] {note}")
+                    response.warnings = (response.warnings or []) + [note]
+
         self._save_assistant_reply(response)
         return response
+
+    @staticmethod
+    def _gemini_enabled() -> bool:
+        api_key = settings.GOOGLE_API_KEY or os.environ.get("GOOGLE_API_KEY")
+        return bool(api_key) and not api_key.startswith("your_")
 
     def _save_assistant_reply(self, response: AgentChatResponse):
         msg_id = f"msg_{uuid.uuid4().hex[:8]}"
@@ -70,133 +97,120 @@ class HunarCoordinatorAgent:
             "created_at": utcnow_iso()
         })
 
-    def _run_gemini_agent(self, message: str, image_base64: Optional[str] = None) -> AgentChatResponse:
+    def _business_snapshot(self) -> str:
+        """Short factual context so Gemini's free-form answers stay grounded in real data."""
+        profile = FirestoreDB.get_business_profile(self.business_id)
+        orders = [o for o in FirestoreDB.list_documents(self.business_id, "orders") if o.get("status") in PIPELINE_STATUSES]
+        lines = [f"Business: {profile.get('business_name', 'My Business')} ({profile.get('business_type', 'home business')}). "
+                 f"Orders in pipeline: {len(orders)}."]
+        for o in sorted(orders, key=lambda x: str(x.get("deadline", "")))[:8]:
+            lines.append(f"- {o.get('order_number')} {o.get('customer_name')} Rs.{float(o.get('total_amount', 0)):,.0f} {o.get('status')}")
+        return "\n".join(lines)
+
+    def _run_gemini_agent(
+        self,
+        message: str,
+        image_base64: Optional[str] = None,
+        fallback: Optional[AgentChatResponse] = None
+    ) -> AgentChatResponse:
         from google import genai
         from google.genai import types
 
         client = genai.Client(api_key=settings.GOOGLE_API_KEY)
 
-        # Proactive system instruction for Pakistani Home Entrepreneurs
         system_instruction = (
-            "You are Hunar AI — a warm, highly competent, professional personal AI business manager "
-            "for Pakistani home-based entrepreneurs (bakers, tailors, crafters). "
-            "You naturally understand English, Urdu, and Roman Urdu. "
-            "Your job is to transform informal WhatsApp inquiries, screenshots, and payment updates "
-            "into structured business actions. "
-            "Always protect the owner's profit margins, track ingredient availability, and check schedule capacity. "
-            "When proposing orders or payments, use the available tools to propose actions for human confirmation."
+            "You are Hunar AI - a warm, concise personal business assistant for Pakistani home-based "
+            "entrepreneurs (bakers, tailors, crafters). You understand English, Urdu and Roman Urdu; "
+            "reply in the language the owner used. Answer in at most 3 short sentences. "
+            "You cannot create orders or record payments in this reply and must never claim you did: "
+            "if the owner wants that, tell them to describe the order (customer, product, quantity, day) "
+            "or the payment (who paid and how much). Use only the business facts below; never invent numbers.\n\n"
+            + self._business_snapshot()
         )
 
-        contents = []
+        contents: List[Any] = []
         if image_base64:
             import base64
             clean_b64 = image_base64.split(",")[-1] if "," in image_base64 else image_base64
-            img_bytes = base64.b64decode(clean_b64)
-            contents.append(types.Part.from_bytes(data=img_bytes, mime_type="image/jpeg"))
-
+            contents.append(types.Part.from_bytes(data=base64.b64decode(clean_b64), mime_type="image/jpeg"))
         contents.append(message)
 
-        # Call Gemini model
         gemini_res = client.models.generate_content(
             model=settings.GEMINI_MODEL,
             contents=contents,
-            config=types.GenerateContentConfig(
-                system_instruction=system_instruction,
-                temperature=0.2,
-            )
+            config=types.GenerateContentConfig(system_instruction=system_instruction, temperature=0.2)
         )
+        text = (gemini_res.text or "").strip()
+        base = fallback or self._run_dynamic_agent(message, image_base64)
+        if not text:
+            return base
+        return base.model_copy(update={"reply": text})
 
-        reply_text = gemini_res.text or "I have reviewed your message."
-        # Parse intent dynamically from Gemini or dispatch
-        return self._run_dynamic_agent(message, image_base64, override_reply=reply_text)
+    # ------------------------------------------------------------------------------
+    # Understanding -> action
+    # ------------------------------------------------------------------------------
 
-    def _run_dynamic_agent(self, message: str, image_base64: Optional[str] = None, override_reply: Optional[str] = None) -> AgentChatResponse:
-        msg_lower = message.lower()
+    def _catalog_words(self) -> List[str]:
+        words: List[str] = []
+        for p in FirestoreDB.list_documents(self.business_id, "products"):
+            words += [w for w in nlu.normalize(p.get("name", "")).split() if w not in GENERIC_PRODUCT_WORDS and len(w) > 3]
+        return words
 
-        # 1. Payment detection (e.g., "Ayesha ne 2000 advance diya", "payment received 1500")
-        is_payment = any(w in msg_lower for w in ["advance", "transfer", "bhej diya", "ada kiya", "paid", "payment received", "vasool", "mil gaya"])
-        if is_payment and any(c.isdigit() for c in message):
+    def _activity(self) -> List[ToolActivitySummary]:
+        return [ToolActivitySummary(tool_name=t["tool_name"], summary=t["summary"]) for t in self.tools.executed_tools]
+
+    def _run_dynamic_agent(
+        self,
+        message: str,
+        image_base64: Optional[str] = None,
+        force_intent: Optional[str] = None
+    ) -> AgentChatResponse:
+        understanding = nlu.classify(message, has_image=image_base64 is not None, catalog_words=self._catalog_words())
+        intent = force_intent or understanding.intent
+
+        if intent == "PAYMENT_PROPOSAL":
             return self._dispatch_extracted_data({"intent": "PAYMENT_PROPOSAL"}, message)
 
-        # 2. Orders query (e.g. "show me today's orders", "today's orders", "aaj ke orders", "pending orders", "my orders")
-        is_orders_query = any(w in msg_lower for w in [
-            "show me today's orders", "today's orders", "todays orders", "orders today",
-            "show me orders", "show orders", "view orders", "my orders", "aaj ke order",
-            "active orders", "pending orders", "orders list", "list orders"
-        ]) or ("order" in msg_lower and any(w in msg_lower for w in ["show", "list", "view", "dekhao", "batao", "kya hai", "kitne"]))
-
-        if is_orders_query and not any(w in msg_lower for w in ["chahiye", "book", "deliver to", "bana do", "quote"]):
-            all_orders = FirestoreDB.list_documents(self.business_id, "orders")
-            active_orders = [o for o in all_orders if o.get("status") != "Cancelled"]
-            if not active_orders:
-                reply = "You currently have 0 orders in your workspace. You can paste customer inquiry messages or tap the scan icon to record your first order."
-                return AgentChatResponse(
-                    session_id=self.session_id,
-                    reply=reply,
-                    intent="ORDERS_QUERY",
-                    suggestions=["Scan order inquiry", "Check inventory", "Calculate recipe price"]
-                )
-
-            lines = [f"You have {len(active_orders)} order(s) in your workspace:"]
-            for o in active_orders[:5]:
-                num = o.get("order_number", "HN")
-                cust = o.get("customer_name", "Customer")
-                status = o.get("status", "Active")
-                tot = float(o.get("total_amount", 0.0))
-                lines.append(f"• #{num}: {cust} — Rs. {tot:,.0f} ({status})")
-
-            if len(active_orders) > 5:
-                lines.append(f"...and {len(active_orders) - 5} more.")
-
+        if intent == "PAYMENT_DETAILS_NEEDED":
             return AgentChatResponse(
                 session_id=self.session_id,
-                reply="\n".join(lines),
-                intent="ORDERS_QUERY",
-                suggestions=["View Orders Tab", "Check today's priorities", "Record payment"]
+                reply="Sure - tell me who paid and how much, for example: 'Ayesha ne 2000 advance diya'. I'll prepare the payment record for you to confirm.",
+                intent="PAYMENT_DETAILS_NEEDED",
+                missing_information=["customer", "amount"],
+                suggestions=["Ayesha ne 2000 advance diya", "Mera pending payment kya hai?"]
             )
 
-        # 3. Finance / Balance query (e.g. "mera pending payment kya hai?", "unpaid balance", "kitne paise lene hain")
-        is_finance_query = any(w in msg_lower for w in ["pending payment", "unpaid", "balance", "kitne paise", "kitna balance", "kamai", "profit", "revenue"])
-        if is_finance_query and not is_payment:
-            all_orders = FirestoreDB.list_documents(self.business_id, "orders")
-            unpaid_orders = [o for o in all_orders if float(o.get("remaining_balance", 0.0)) > 0 and o.get("status") != "Cancelled"]
-            total_unpaid = sum(float(o.get("remaining_balance", 0.0)) for o in unpaid_orders)
-            total_revenue = sum(float(o.get("paid_amount", 0.0)) for o in all_orders)
+        if intent == "ORDER_PROPOSAL":
+            return self._dispatch_extracted_data(
+                {"intent": "ORDER_PROPOSAL", "advance_payment": understanding.advance_amount}, message
+            )
 
-            if total_unpaid > 0:
-                reply = f"You have Rs. {total_unpaid:,.0f} pending in unpaid balances across {len(unpaid_orders)} order(s). Total collected revenue so far is Rs. {total_revenue:,.0f}."
-            else:
-                reply = f"You have no outstanding payments! All active orders are paid. Total collected revenue is Rs. {total_revenue:,.0f}."
+        if intent in ("ORDERS_QUERY", "SHOPPING_LIST", "ORDERS_REQUIREMENTS"):
+            wants_orders = intent in ("ORDERS_QUERY", "ORDERS_REQUIREMENTS")
+            wants_requirements = intent in ("SHOPPING_LIST", "ORDERS_REQUIREMENTS")
+            return self._answer_orders_and_requirements(message, intent, wants_orders, wants_requirements)
 
+        if intent == "FINANCE_CHECK":
+            return self._answer_finance()
+
+        if intent == "SCHEDULE_CHECK":
+            return self._answer_schedule()
+
+        if intent == "INVENTORY_CHECK":
+            return self._answer_inventory()
+
+        if intent == "PRICING_CALCULATION":
+            return self._answer_pricing(message)
+
+        if intent == "THANKS":
             return AgentChatResponse(
                 session_id=self.session_id,
-                reply=reply,
-                intent="FINANCE_CHECK",
-                suggestions=["View Finance Tab", "Draft payment reminder", "Show orders"]
+                reply="You're welcome! Let me know whenever you need anything for your business.",
+                intent="THANKS",
+                suggestions=["Show me today's orders", "Mera pending payment kya hai?"]
             )
 
-        # 4. Shopping List / Inventory check
-        is_shopping = any(w in msg_lower for w in ["shopping", "khareedna", "saman", "ingredients", "shortage", "kya mangwana", "grocery"])
-        if is_shopping:
-            return self._dispatch_extracted_data({"intent": "SHOPPING_LIST"}, message)
-
-        # 5. Schedule / Capacity check
-        is_schedule = any(w in msg_lower for w in ["schedule", "capacity", "slot", "free time", "busy", "working hours"])
-        if is_schedule:
-            slots = self.tools.get_upcoming_orders(3)
-            orders_count = slots.get("count", 0)
-            reply = f"You currently have {orders_count} orders scheduled over the next 3 days."
-            return AgentChatResponse(
-                session_id=self.session_id,
-                reply=reply,
-                intent="SCHEDULE_CHECK",
-                executed_tools=[ToolActivitySummary(tool_name=t["tool_name"], summary=t["summary"]) for t in self.tools.executed_tools],
-                suggestions=["View full schedule", "Check today's priorities"]
-            )
-
-        # 6. Greeting / Help
-        is_greeting = any(w in msg_lower for w in ["hello", "hi", "salam", "assalam", "help", "who are you", "kya kar sakte ho"])
-        if is_greeting:
+        if intent == "GREETING":
             reply = (
                 "Assalam o Alaikum! 🌸 I am your Hunar AI personal business manager.\n\n"
                 "I can help you:\n"
@@ -213,15 +227,6 @@ class HunarCoordinatorAgent:
                 suggestions=["Show me today's orders", "Mera pending payment kya hai?", "Shopping list"]
             )
 
-        # 7. Order Inquiry Extraction (Only if actual order keywords are present)
-        is_order_inquiry = any(w in msg_lower for w in [
-            "chahiye", "cake", "suit", "pound", "deliver", "customer:", "order", "theme", "birthday",
-            "size", "kg", "box", "dozen", "pcs", "inquiry", "bana dein", "price bata", "quote"
-        ]) or (image_base64 is not None)
-
-        if is_order_inquiry:
-            return self._dispatch_extracted_data({"intent": "ORDER_PROPOSAL"}, message)
-
         # Fallback general response
         reply = (
             "I'm here to help manage your business! You can ask me:\n"
@@ -237,40 +242,244 @@ class HunarCoordinatorAgent:
             suggestions=["Show me today's orders", "Mera pending payment kya hai?", "Scan order"]
         )
 
+    # --- read-only answers (never carry an action button) ---
+
+    @staticmethod
+    def _deadline_local(order: Dict[str, Any]) -> Optional[datetime.datetime]:
+        try:
+            d = datetime.datetime.fromisoformat(str(order.get("deadline", "")).replace("Z", "+00:00"))
+        except Exception:
+            return None
+        if d.tzinfo is None:
+            d = d.replace(tzinfo=datetime.timezone.utc)
+        return d.astimezone(PKT)
+
+    @classmethod
+    def _fmt_due(cls, order: Dict[str, Any]) -> str:
+        d = cls._deadline_local(order)
+        return d.strftime("%a %d %b, %I:%M %p") if d else "no date"
+
+    def _answer_orders_and_requirements(self, message: str, intent: str, wants_orders: bool, wants_requirements: bool) -> AgentChatResponse:
+        now = datetime.datetime.now(PKT)
+        window = nlu.parse_timeframe(message, now)
+        live = [o for o in FirestoreDB.list_documents(self.business_id, "orders") if o.get("status") != "Cancelled"]
+
+        if window:
+            label, start, end = window
+            scope = [o for o in live if (d := self._deadline_local(o)) is not None and start <= d < end]
+            when = f"on {label}" if label not in ("today", "tomorrow", "this week", "next week") else label
+            where = f"due {when}"
+        else:
+            scope = [o for o in live if o.get("status", "New") in PIPELINE_STATUSES]
+            where = "in your pipeline"
+        scope.sort(key=lambda o: str(self._deadline_local(o) or ""))
+        self.tools._log_tool_call(
+            "get_pipeline_orders", {"scope": where}, [o.get("order_number") for o in scope],
+            f"Checked orders {where}: {len(scope)} found"
+        )
+
+        parts: List[str] = []
+        card_type: Optional[str] = None
+        card_data: Optional[Dict[str, Any]] = None
+
+        if wants_orders:
+            if not scope:
+                text = f"You have no orders {where}."
+                upcoming = sorted(
+                    [o for o in live if o.get("status", "New") in PIPELINE_STATUSES],
+                    key=lambda o: str(self._deadline_local(o) or "")
+                )
+                if window and upcoming:
+                    nxt = upcoming[0]
+                    text += f" You have {len(upcoming)} order(s) in your pipeline - the next is #{nxt.get('order_number')} for {nxt.get('customer_name')} ({self._fmt_due(nxt)})."
+                elif not window:
+                    text += " Paste a customer inquiry or tap the scan icon to record an order."
+                parts.append(text)
+            else:
+                breakdown = ", ".join(f"{n} {s}" for s, n in Counter(o.get("status", "New") for o in scope).most_common())
+                lines = [f"You have {len(scope)} order(s) {where} ({breakdown}):"]
+                for o in scope[:6]:
+                    lines.append(
+                        f"• #{o.get('order_number', 'HN')}: {o.get('customer_name', 'Customer')} — "
+                        f"Rs. {float(o.get('total_amount', 0.0)):,.0f} · {o.get('status', 'Active')} · Due {self._fmt_due(o)}"
+                    )
+                if len(scope) > 6:
+                    lines.append(f"...and {len(scope) - 6} more.")
+                parts.append("\n".join(lines))
+
+        if wants_requirements:
+            req_orders = [o for o in scope if o.get("status") in REQUIREMENT_STATUSES]
+            computed = BusinessService.compute_material_requirements(self.business_id, req_orders)
+            items = computed["items"]
+            shortages = [i for i in items if i["shortage_quantity"] > 0]
+            total_cost = sum(float(i["estimated_cost"]) for i in shortages)
+            self.tools._log_tool_call(
+                "calculate_material_requirements", {"orders": len(req_orders)}, {"items": len(items)},
+                f"Calculated materials for {len(req_orders)} confirmed order(s): {len(items)} material(s), {len(shortages)} short"
+            )
+
+            if not req_orders:
+                parts.append(f"None of your orders {where} are Confirmed or In Progress yet, so there are no material requirements to buy for.")
+            elif not items:
+                parts.append(
+                    f"I can't calculate ingredients for your {len(req_orders)} order(s) {where}: they are custom items with no saved recipe. "
+                    "Add the product with its recipe under Business → Products and I'll work it out automatically."
+                )
+            else:
+                lines = [f"Materials needed for your {len(req_orders)} confirmed order(s) {where}:"]
+                for it in items[:8]:
+                    short = float(it["shortage_quantity"])
+                    status = f"short by {short:g} {it['unit']}" if short > 0 else "in stock ✓"
+                    lines.append(f"• {it['material_name']}: need {float(it['required_quantity']):g} {it['unit']} (have {float(it['available_quantity']):g}) — {status}")
+                if len(items) > 8:
+                    lines.append(f"...and {len(items) - 8} more materials.")
+                if shortages:
+                    lines.append(f"You need to buy {len(shortages)} item(s) (est. Rs. {total_cost:,.0f}).")
+                else:
+                    lines.append("Everything you need is already in stock.")
+                if computed["orders_without_recipe"]:
+                    lines.append(f"Note: {computed['orders_without_recipe']} order(s) are custom items without a saved recipe, so they are not included.")
+                parts.append("\n".join(lines))
+                card_type = "ShoppingListCard"
+                card_data = {"items": items, "estimated_total_cost": total_cost, "orders_count": len(req_orders)}
+
+        return AgentChatResponse(
+            session_id=self.session_id,
+            reply="\n\n".join(parts),
+            intent=intent,
+            card_type=card_type,
+            card_data=card_data,
+            executed_tools=self._activity(),
+            suggestions=["View Orders Tab", "Check today's priorities", "Record payment"]
+        )
+
+    def _answer_finance(self) -> AgentChatResponse:
+        all_orders = FirestoreDB.list_documents(self.business_id, "orders")
+        unpaid_orders = [o for o in all_orders if float(o.get("remaining_balance", 0.0)) > 0 and o.get("status") != "Cancelled"]
+        total_unpaid = sum(float(o.get("remaining_balance", 0.0)) for o in unpaid_orders)
+        total_revenue = sum(float(o.get("paid_amount", 0.0)) for o in all_orders)
+
+        if total_unpaid > 0:
+            reply = f"You have Rs. {total_unpaid:,.0f} pending in unpaid balances across {len(unpaid_orders)} order(s). Total collected revenue so far is Rs. {total_revenue:,.0f}."
+        else:
+            reply = f"You have no outstanding payments! All active orders are paid. Total collected revenue is Rs. {total_revenue:,.0f}."
+
+        return AgentChatResponse(
+            session_id=self.session_id,
+            reply=reply,
+            intent="FINANCE_CHECK",
+            suggestions=["View Finance Tab", "Draft payment reminder", "Show orders"]
+        )
+
+    def _answer_schedule(self) -> AgentChatResponse:
+        upcoming = self.tools.get_upcoming_orders(3)
+        orders_count = upcoming.get("count", 0)
+        lines = [f"You currently have {orders_count} orders scheduled over the next 3 days."]
+        for o in upcoming.get("orders", [])[:6]:
+            lines.append(f"• #{o['order_number']}: {o['customer']} — {o['deadline']} ({o['status']})")
+        return AgentChatResponse(
+            session_id=self.session_id,
+            reply="\n".join(lines),
+            intent="SCHEDULE_CHECK",
+            executed_tools=self._activity(),
+            suggestions=["View full schedule", "Check today's priorities"]
+        )
+
+    def _answer_inventory(self) -> AgentChatResponse:
+        inv = self.tools.get_inventory()
+        low = self.tools.get_low_stock_items()
+        if not inv["count"]:
+            reply = "You haven't added any inventory items yet. Add your ingredients or materials under Business → Inventory."
+        elif not low["count"]:
+            reply = f"All {inv['count']} tracked items are above their minimum stock levels."
+        else:
+            lines = [f"{low['count']} of {inv['count']} items are running low:"]
+            for i in low["low_stock_items"][:8]:
+                lines.append(f"• {i['name']}: {i['available']:g} {i['unit']} left (minimum {i['threshold']:g})")
+            lines.append("Ask me for your shopping list to see what to buy.")
+            reply = "\n".join(lines)
+        return AgentChatResponse(
+            session_id=self.session_id,
+            reply=reply,
+            intent="INVENTORY_CHECK",
+            executed_tools=self._activity(),
+            suggestions=["Check ingredients shopping list", "Show me today's orders"]
+        )
+
+    def _answer_pricing(self, message: str) -> AgentChatResponse:
+        low = message.lower()
+        margin_match = re.search(r"(\d+(?:\.\d+)?)\s*(?:%|percent|pct)", low)
+        margin = float(margin_match.group(1)) if margin_match else 40.0
+        numbers = [float(n.replace(",", "")) for n, tail in re.findall(r"(\d+(?:,\d{3})*(?:\.\d+)?)(\s*%|\s*percent|\s*pct)?", low) if not tail.strip()]
+        if not numbers or margin >= 95:
+            return AgentChatResponse(
+                session_id=self.session_id,
+                reply="Tell me your total cost and the margin you want, for example: 'Calculate price for 2500 cost with 40% margin'.",
+                intent="PRICING_CALCULATION",
+                missing_information=["cost"],
+                suggestions=["Calculate price for 2500 cost 40% margin"]
+            )
+        calc = self.tools.calculate_selling_price(ingredients_cost=numbers[0], desired_margin_percent=margin)
+        reply = (
+            f"For a cost of Rs. {calc['total_cost']:,.0f} and a {margin:g}% margin, sell at Rs. {calc['rounded_price']:,.0f} "
+            f"(profit about Rs. {calc['estimated_profit']:,.0f})."
+        )
+        return AgentChatResponse(
+            session_id=self.session_id,
+            reply=reply,
+            intent="PRICING_CALCULATION",
+            card_type="PricingCard",
+            card_data=calc,
+            executed_tools=self._activity(),
+            suggestions=["Show me today's orders", "Mera pending payment kya hai?"]
+        )
+
+    # --- proposals (the only responses that carry a confirm button) ---
+
     def _dispatch_extracted_data(self, data: Dict[str, Any], raw_message: str) -> AgentChatResponse:
         intent = data.get("intent", "GENERAL_ASSISTANCE")
 
         if intent == "PAYMENT_PROPOSAL":
-            amt = float(data.get("amount") or self._extract_amount(raw_message) or 1000.0)
+            amt = float(data.get("amount") or self._extract_amount(raw_message) or 0.0)
             cust_name = data.get("customer_name") or self._extract_customer_name(raw_message)
 
+            def remaining_of(o: Dict[str, Any]) -> float:
+                return float(o.get("remaining_balance", float(o.get("total_amount", 0.0)) - float(o.get("paid_amount", 0.0))))
+
+            all_orders = [o for o in FirestoreDB.list_documents(self.business_id, "orders") if o.get("status") != "Cancelled"]
+            all_orders.sort(key=lambda o: str(o.get("created_at", "")), reverse=True)
+            open_orders = [o for o in all_orders if remaining_of(o) > 0.01]
+
             order = None
-            all_orders = FirestoreDB.list_documents(self.business_id, "orders")
-
-            if cust_name:
+            guessed = False
+            order_match = re.search(r'HN-\d+', raw_message, re.IGNORECASE)
+            if order_match:
+                order = next((o for o in all_orders if o.get("order_number", "").lower() == order_match.group(0).lower()), None)
+            if not order and cust_name:
                 self.tools.find_customer(cust_name)
-                for o in all_orders:
-                    if o.get("status") != "Cancelled" and cust_name.lower() in o.get("customer_name", "").lower():
-                        order = o
-                        break
-
-            if not order:
-                order_match = re.search(r'HN-\d+', raw_message, re.IGNORECASE)
-                if order_match:
-                    for o in all_orders:
-                        if o.get("order_number", "").lower() == order_match.group(0).lower():
-                            order = o
-                            break
-
-            if not order:
-                active_orders = [o for o in all_orders if o.get("status") != "Cancelled"]
-                if active_orders:
-                    order = active_orders[-1]
+                order = next((o for o in open_orders if cust_name.lower() in o.get("customer_name", "").lower()), None)
+                if not order and any(cust_name.lower() in o.get("customer_name", "").lower() for o in all_orders):
+                    return AgentChatResponse(
+                        session_id=self.session_id,
+                        reply=f"{cust_name}'s orders are already fully paid, so there is no balance to record a payment against.",
+                        intent="PAYMENT_PROPOSAL",
+                        suggestions=["Mera pending payment kya hai?", "View orders"]
+                    )
+                if not order:
+                    return AgentChatResponse(
+                        session_id=self.session_id,
+                        reply=f"I could not find an order for '{cust_name}' to record Rs. {amt:,.0f} against. Check the name, or mention the order number (e.g. HN-0001).",
+                        intent="PAYMENT_PROPOSAL",
+                        suggestions=["Show me today's orders", "View orders"]
+                    )
+            if not order and open_orders:
+                order = open_orders[0]
+                guessed = True
 
             if not order:
                 return AgentChatResponse(
                     session_id=self.session_id,
-                    reply=f"I could not find an active order to apply this payment of Rs. {amt:,.0f}. Please record or scan an order first.",
+                    reply=f"I could not find an unpaid order to apply this payment of Rs. {amt:,.0f}. Please record or scan an order first.",
                     intent="PAYMENT_PROPOSAL",
                     suggestions=["Scan new order", "View orders"]
                 )
@@ -281,10 +490,22 @@ class HunarCoordinatorAgent:
                 payment_method="Cash",
                 notes=f"Recorded payment for {order.get('customer_name')}"
             )
+            if proposal_res.get("status") == "error" or "proposal_id" not in proposal_res:
+                return AgentChatResponse(
+                    session_id=self.session_id,
+                    reply=f"I couldn't prepare that payment: {proposal_res.get('message', 'unknown problem')} (Order {order.get('order_number')} for {order.get('customer_name')}.)",
+                    intent="PAYMENT_PROPOSAL",
+                    executed_tools=self._activity(),
+                    suggestions=["Mera pending payment kya hai?", "View orders"]
+                )
             payload = proposal_res.get("payload", {})
-            reply = (
+            intro = (
+                f"No customer name was mentioned, so I picked your most recent unpaid order ({order.get('order_number')} for {order.get('customer_name')}). Please check it before confirming. "
+                if guessed else
                 f"I found {order.get('customer_name')}'s order ({order.get('order_number')}). "
-                f"I have prepared a payment proposal of Rs. {amt:,.0f}. "
+            )
+            reply = (
+                f"{intro}I have prepared a payment proposal of Rs. {amt:,.0f}. "
                 f"Remaining balance will be Rs. {payload.get('remaining_after', 0):,.0f}. "
                 f"Please confirm to record."
             )
@@ -294,7 +515,7 @@ class HunarCoordinatorAgent:
                 intent="PAYMENT_PROPOSAL",
                 card_type="PaymentCard",
                 card_data=payload,
-                executed_tools=[ToolActivitySummary(tool_name=t["tool_name"], summary=t["summary"]) for t in self.tools.executed_tools],
+                executed_tools=self._activity(),
                 pending_action=AgentActionProposal(
                     id=proposal_res["proposal_id"],
                     action_type="RECORD_PAYMENT",
@@ -309,42 +530,27 @@ class HunarCoordinatorAgent:
             )
 
         elif intent == "SHOPPING_LIST":
-            shop_res = self.tools.generate_shopping_list()
-            item_count = shop_res.get("items_count", len(shop_res.get("items", [])))
-            total_cost = shop_res.get("estimated_total_cost", 0.0)
-
-            reply = (
-                f"I analyzed your confirmed orders against available inventory. "
-                f"{item_count} items need to be purchased (Est: Rs. {total_cost:,.0f})."
-            )
-            return AgentChatResponse(
-                session_id=self.session_id,
-                reply=reply,
-                intent="SHOPPING_LIST",
-                card_type="ShoppingListCard",
-                card_data=shop_res,
-                executed_tools=[ToolActivitySummary(tool_name=t["tool_name"], summary=t["summary"]) for t in self.tools.executed_tools],
-                suggestions=["View Shopping List", "Check Inventory"]
-            )
+            return self._answer_orders_and_requirements(raw_message, "SHOPPING_LIST", False, True)
 
         elif intent == "ORDER_PROPOSAL":
             prod_name = data.get("product_name") or self._extract_product_name(raw_message)
             qty = float(data.get("quantity") or self._extract_quantity(raw_message) or 1.0)
-            cust_name = data.get("customer_name") or self._extract_customer_name(raw_message) or "Direct Customer"
+            cust_name = data.get("customer_name") or self._extract_customer_name(raw_message) or "Walk-in Customer"
             customization = data.get("customization") or self._extract_customization(raw_message)
             deadline_str = data.get("deadline_iso") or self._extract_deadline_iso(raw_message)
+            delivery_method = data.get("delivery_method") or ("Delivery" if any(w in raw_message.lower() for w in ["deliver", "delivery", "drop", "rider", "bhejna", "pahuncha"]) else "Pickup")
+            advance = float(data.get("advance_payment") or 0.0)
 
             products = FirestoreDB.list_documents(self.business_id, "products")
             prod = next((p for p in products if prod_name.lower() in p.get("name", "").lower()), None)
 
             if prod:
                 selling_price = float(prod.get("selling_price", 3000.0)) * qty
-                cost_estimate = float(prod.get("estimated_cost", 1500.0)) * qty
                 prod_title = prod.get("name")
             else:
                 profile = FirestoreDB.get_business_profile(self.business_id)
                 margin = float(profile.get("default_margin", 40.0)) / 100.0
-                cost_estimate = 1500.0 * qty
+                cost_estimate = 1200.0 * qty
                 selling_price = round(cost_estimate / (1.0 - margin), -1)
                 prod_title = prod_name
 
@@ -358,19 +564,27 @@ class HunarCoordinatorAgent:
                 quantity=qty,
                 deadline_str=deadline_str,
                 customization=customization,
-                quoted_price=selling_price / qty
+                delivery_method=delivery_method,
+                quoted_price=selling_price / qty,
+                advance_payment=min(advance, selling_price)
             )
 
-            deadline_display = "upcoming days"
+            deadline_display = "the coming days"
             try:
-                deadline_display = datetime.datetime.fromisoformat(deadline_str).strftime("%A %I:%M %p")
+                deadline_display = datetime.datetime.fromisoformat(deadline_str).strftime("%A %d %b, %I:%M %p")
             except Exception:
                 pass
 
+            warnings = proposal.get("warnings") or []
+            checks = (
+                "Heads-up: " + " ".join(warnings)
+                if warnings else
+                ("Ingredients and kitchen slot verified." if prod else "No saved recipe for this item, so ingredients weren't checked; kitchen slot looks free.")
+            )
             reply = (
-                f"I reviewed the order inquiry from {cust_name} for {qty:.0f} {prod_title}. "
-                f"Quoted price is Rs. {selling_price:,.0f} for {deadline_display}. "
-                f"Ingredients and kitchen slot verified. Ready for confirmation."
+                f"I reviewed the order inquiry for {qty:g} × {prod_title} for {cust_name}. "
+                f"Quoted price is Rs. {selling_price:,.0f}, due {deadline_display} ({delivery_method}). "
+                f"{checks} Please review and confirm to save it."
             )
 
             return AgentChatResponse(
@@ -379,7 +593,7 @@ class HunarCoordinatorAgent:
                 intent="ORDER_PROPOSAL",
                 card_type="OrderDraftCard",
                 card_data=proposal["payload"],
-                executed_tools=[ToolActivitySummary(tool_name=t["tool_name"], summary=t["summary"]) for t in self.tools.executed_tools],
+                executed_tools=self._activity(),
                 pending_action=AgentActionProposal(
                     id=proposal["proposal_id"],
                     action_type="CREATE_ORDER",
@@ -387,7 +601,7 @@ class HunarCoordinatorAgent:
                     summary=proposal["summary"],
                     payload=proposal["payload"],
                     supporting_calculations=proposal["payload"],
-                    warnings=proposal.get("warnings"),
+                    warnings=warnings or None,
                     created_at=datetime.datetime.now(datetime.timezone.utc)
                 ),
                 suggestions=["Confirm & save order", "Adjust price", "Cancel"]
@@ -403,19 +617,27 @@ class HunarCoordinatorAgent:
     # --- DYNAMIC EXTRACTION HELPERS ---
 
     def _extract_customer_name(self, text: str) -> Optional[str]:
-        db_customers = FirestoreDB.list_documents(self.business_id, "customers")
-        for c in db_customers:
-            first_name = c.get("name", "").split()[0].lower()
-            if first_name and first_name in text.lower():
-                return c.get("name")
+        low = text.lower()
+        for c in FirestoreDB.list_documents(self.business_id, "customers"):
+            full_name = c.get("name", "").strip()
+            first_name = full_name.split()[0].lower() if full_name else ""
+            if first_name and len(first_name) >= 3 and re.search(rf"\b{re.escape(first_name)}\b", low):
+                return full_name
 
-        match = re.search(r'\b([A-Z][a-z]+)\s+(?:ne|ko|ka|ki|ke|has|paid|ordered|wants)\b', text, re.IGNORECASE)
-        if match:
-            return match.group(1).capitalize()
+        def plausible(candidate: str) -> bool:
+            words = candidate.lower().split()
+            return bool(words) and not any(w in NOT_A_NAME or w in nlu.WEEKDAYS or w in nlu.MONTHS for w in words)
 
-        match = re.search(r'(?:name|customer|naam|client|bhai|baji)\s*[:\-]?\s*([A-Za-z]+)', text, re.IGNORECASE)
+        # Explicit name markers: "Customer: Ali Raza" or "Client: Sara Ahmed"
+        match = re.search(r'(?:name|customer|naam|client|bhai|baji)\s*[:\-]?\s*([A-Za-z]+(?:\s+[A-Za-z]+)?)', text, re.IGNORECASE)
         if match:
-            return match.group(1).capitalize()
+            cand = match.group(1).strip()
+            if plausible(cand):
+                return " ".join(w.capitalize() for w in cand.split())
+
+        match = re.search(r'\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)\s+(?:ne|ko|ka|ki|ke|has|paid|ordered|wants)\b', text)
+        if match and plausible(match.group(1)):
+            return match.group(1).strip()
 
         match = re.search(r'Happy\s+Birthday\s+([A-Za-z]+)', text, re.IGNORECASE)
         if match:
@@ -424,46 +646,40 @@ class HunarCoordinatorAgent:
         return None
 
     def _extract_product_name(self, text: str) -> str:
-        db_products = FirestoreDB.list_documents(self.business_id, "products")
         text_lower = text.lower()
+
+        # 1. Well-known flavours, tolerant of typos ("stawbeery" -> Strawberry)
+        flavor = nlu.detect_flavor(text)
+        if flavor:
+            return flavor
+
+        # 2. Check catalog products using distinctive non-generic keywords
+        db_products = FirestoreDB.list_documents(self.business_id, "products")
+        tokens = nlu.normalize(text).split()
         for p in db_products:
-            keywords = p.get("name", "").lower().split()
-            if any(k in text_lower for k in keywords if len(k) > 3):
+            keywords = [w for w in nlu.normalize(p.get("name", "")).split() if w not in GENERIC_PRODUCT_WORDS and len(w) > 3]
+            if any(k in tokens for k in keywords):
                 return p.get("name")
 
-        if "chocolate" in text_lower:
-            return "Chocolate Cake"
-        if "vanilla" in text_lower:
-            return "Vanilla Celebration Cake"
-        if "red velvet" in text_lower:
-            return "Red Velvet Deluxe"
-        if "cupcake" in text_lower:
-            return "Nutella Cupcakes Box"
-        if "brownie" in text_lower:
-            return "Fudgy Brownies Box"
-        if "cake" in text_lower:
-            return "Custom Theme Cake"
+        # 3. Dynamic flavor detection: e.g. "Oreo cake", "Carrot cake", "Pistachio cake"
+        match = re.search(r'([A-Za-z]+)\s+cake', text_lower)
+        if match:
+            flavor_word = match.group(1).strip()
+            if flavor_word not in ["a", "the", "this", "my", "pounds", "pound", "order", "make", "new", "fresh", "custom", "theme", "one", "two", "three", "pm", "am"] \
+                    and flavor_word not in nlu.WEEKDAYS:
+                return f"{flavor_word.capitalize()} Cake"
+
         if "suit" in text_lower or "kurti" in text_lower or "dress" in text_lower:
-            return "Stitched Suit"
+            return "Custom Tailored Suit"
+        if "cake" in text_lower:
+            return "Custom Cake"
         return "Custom Order"
 
     def _extract_quantity(self, text: str) -> float:
-        match = re.search(r'(\d+(?:\.\d+)?)\s*(?:pound|lbs|lb|kg|kilo|pcs|piece|dozen|box|boxes)', text, re.IGNORECASE)
-        if match:
-            return float(match.group(1))
-        match = re.search(r'\b(\d+)\b', text)
-        if match and int(match.group(1)) <= 20:
-            return float(match.group(1))
-        return 1.0
+        return nlu.extract_quantity(text) or 1.0
 
     def _extract_amount(self, text: str) -> Optional[float]:
-        match = re.search(r'(?:rs\.?|pkr|advance|paid|rupees|amount)\s*[:\-]?\s*(\d+(?:,\d+)*(?:\.\d+)?)', text, re.IGNORECASE)
-        if match:
-            return float(match.group(1).replace(',', ''))
-        match = re.search(r'(\d+(?:,\d+)*)\s*(?:rs|rupees|advance|cash)', text, re.IGNORECASE)
-        if match:
-            return float(match.group(1).replace(',', ''))
-        return None
+        return nlu.extract_amount(text)
 
     def _extract_customization(self, text: str) -> str:
         notes = []
@@ -483,30 +699,4 @@ class HunarCoordinatorAgent:
         return ", ".join(notes) if notes else "Standard order specifications"
 
     def _extract_deadline_iso(self, text: str) -> str:
-        now = datetime.datetime.now(datetime.timezone.utc)
-        text_lower = text.lower()
-        days_ahead = 2
-
-        if "tomorrow" in text_lower or "kal" in text_lower:
-            days_ahead = 1
-        elif "sunday" in text_lower or "itwar" in text_lower:
-            days_ahead = (6 - now.weekday()) % 7 or 7
-        elif "saturday" in text_lower or "hafta" in text_lower:
-            days_ahead = (5 - now.weekday()) % 7 or 7
-        elif "friday" in text_lower or "jumma" in text_lower:
-            days_ahead = (4 - now.weekday()) % 7 or 7
-        elif "monday" in text_lower or "peer" in text_lower:
-            days_ahead = (0 - now.weekday()) % 7 or 7
-
-        hour = 17
-        match_time = re.search(r'(\d{1,2})\s*(?:bajay|pm|am|bje|o\'clock)', text_lower)
-        if match_time:
-            h = int(match_time.group(1))
-            if "pm" in text_lower or "sham" in text_lower or "dopahar" in text_lower:
-                if h < 12:
-                    h += 12
-            hour = h
-
-        target_date = now + datetime.timedelta(days=days_ahead)
-        target_date = target_date.replace(hour=hour, minute=0, second=0, microsecond=0)
-        return target_date.isoformat()
+        return nlu.extract_deadline(text).isoformat()

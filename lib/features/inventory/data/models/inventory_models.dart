@@ -52,6 +52,7 @@ class ShoppingListItemModel {
   final String unit;
   final double estimatedCost;
   final bool isPurchased;
+  final bool isManual;
 
   ShoppingListItemModel({
     required this.id,
@@ -62,6 +63,7 @@ class ShoppingListItemModel {
     required this.unit,
     required this.estimatedCost,
     required this.isPurchased,
+    this.isManual = false,
   });
 
   factory ShoppingListItemModel.fromJson(Map<String, dynamic> json) {
@@ -81,6 +83,7 @@ class ShoppingListItemModel {
       unit: json['unit'] ?? '',
       estimatedCost: (json['estimated_cost'] as num?)?.toDouble() ?? 0.0,
       isPurchased: json['is_purchased'] ?? false,
+      isManual: json['is_manual'] ?? false,
     );
   }
 }

@@ -408,28 +408,57 @@ class BusinessService:
         return order
 
     @staticmethod
-    def generate_smart_shopping_list(business_id: str, db: Any = None) -> Dict[str, Any]:
-        all_orders = FirestoreDB.list_documents(business_id, "orders")
-        upcoming = [o for o in all_orders if o.get("status") in ["Confirmed", "In Progress"]]
+    def find_or_create_customer(business_id: str, name: Optional[str], phone: Optional[str] = None) -> Any:
+        """
+        Return the id of the customer called `name` (case-insensitive), creating one only if none
+        exists. Prevents a duplicate customer record on every order for a returning customer.
+        """
+        clean_name = (name or "").strip() or "Walk-in Customer"
+        customers = FirestoreDB.list_documents(business_id, "customers")
+        for c in customers:
+            if str(c.get("name", "")).strip().lower() == clean_name.lower():
+                return c.get("id")
+        # max()+1 (not len()+1) so a new customer can never overwrite an existing id
+        new_id = max([int(c["id"]) for c in customers if str(c.get("id", "")).isdigit()] + [0]) + 1
+        FirestoreDB.save_document(business_id, "customers", str(new_id), {
+            "id": new_id,
+            "name": clean_name,
+            "phone_optional": phone,
+            "created_at": utcnow_iso()
+        })
+        return new_id
 
+    @staticmethod
+    def compute_material_requirements(business_id: str, orders: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """
+        Pure calculation (no writes): the materials the given orders need versus current stock.
+        Orders whose items are not linked to a catalogue recipe cannot be broken down; they are
+        counted in `orders_without_recipe` so callers can say so honestly.
+        """
         requirements: Dict[str, Dict[str, Any]] = {}
-        for o in upcoming:
+        orders_without_recipe = 0
+        for o in orders:
+            has_recipe = False
             for item in o.get("items", []):
                 prod_id = item.get("product_id")
                 prod = FirestoreDB.get_document(business_id, "products", prod_id) if prod_id else None
-                if prod:
-                    for mat in prod.get("materials", []):
-                        inv_id = str(mat.get("inventory_item_id"))
-                        needed = float(mat.get("required_quantity", 1.0)) * float(item.get("quantity", 1.0))
-                        if inv_id not in requirements:
-                            inv = FirestoreDB.get_document(business_id, "inventory", inv_id)
-                            requirements[inv_id] = {
-                                "item": inv,
-                                "required": 0.0,
-                                "unit": mat.get("unit", "units"),
-                                "material_name": mat.get("material_name") or (inv.get("name") if inv else "Item")
-                            }
-                        requirements[inv_id]["required"] += needed
+                if not prod:
+                    continue
+                for mat in prod.get("materials", []):
+                    has_recipe = True
+                    inv_id = str(mat.get("inventory_item_id"))
+                    needed = float(mat.get("required_quantity", 1.0)) * float(item.get("quantity", 1.0))
+                    if inv_id not in requirements:
+                        inv = FirestoreDB.get_document(business_id, "inventory", inv_id)
+                        requirements[inv_id] = {
+                            "item": inv,
+                            "required": 0.0,
+                            "unit": mat.get("unit", "units"),
+                            "material_name": mat.get("material_name") or (inv.get("name") if inv else "Item")
+                        }
+                    requirements[inv_id]["required"] += needed
+            if not has_recipe:
+                orders_without_recipe += 1
 
         items_list = []
         for inv_id, req in requirements.items():
@@ -440,6 +469,7 @@ class BusinessService:
             cost_unit = float(inv.get("cost_per_unit", 0.0)) if inv else 100.0
             items_list.append({
                 "id": len(items_list) + 1,
+                "inventory_item_id": inv_id,
                 "material_name": req["material_name"],
                 "required_quantity": round(needed, 2),
                 "available_quantity": round(available, 2),
@@ -448,8 +478,61 @@ class BusinessService:
                 "estimated_cost": round(shortage * cost_unit, 2),
                 "is_purchased": False
             })
+        return {"items": items_list, "orders_without_recipe": orders_without_recipe}
 
-        list_id = f"shop_{uuid.uuid4().hex[:8]}"
+    @staticmethod
+    def get_latest_shopping_list(business_id: str) -> Optional[Dict[str, Any]]:
+        lists = FirestoreDB.list_documents(business_id, "shopping_lists")
+        if not lists:
+            return None
+        lists.sort(key=lambda x: str(x.get("created_at", "")), reverse=True)
+        return lists[0]
+
+    @staticmethod
+    def generate_smart_shopping_list(business_id: str, db: Any = None) -> Dict[str, Any]:
+        """
+        Refresh the business's shopping list from confirmed orders and low stock.
+        There is one living list: it is updated in place, and items the owner added by hand
+        (is_manual) are carried over so a refresh never throws them away.
+        """
+        all_orders = FirestoreDB.list_documents(business_id, "orders")
+        upcoming = [o for o in all_orders if o.get("status") in ["Confirmed", "In Progress"]]
+        computed = BusinessService.compute_material_requirements(business_id, upcoming)
+        items_list = list(computed["items"])
+        covered = {str(i.get("inventory_item_id")) for i in items_list}
+
+        # Also automatically include low-stock inventory items below threshold
+        all_inventory = FirestoreDB.list_documents(business_id, "inventory")
+        for inv in all_inventory:
+            inv_id = str(inv.get("id"))
+            if inv_id in covered:
+                continue
+            qty = float(inv.get("quantity", 0.0))
+            thresh = float(inv.get("low_stock_threshold", 5.0))
+            if qty <= thresh:
+                shortage = max(1.0, thresh * 2 - qty)
+                cost_unit = float(inv.get("cost_per_unit", 100.0))
+                items_list.append({
+                    "id": len(items_list) + 1,
+                    "inventory_item_id": inv_id,
+                    "material_name": inv.get("name", "Restock Item"),
+                    "required_quantity": round(thresh * 2, 2),
+                    "available_quantity": round(qty, 2),
+                    "shortage_quantity": round(shortage, 2),
+                    "unit": inv.get("unit", "units"),
+                    "estimated_cost": round(shortage * cost_unit, 2),
+                    "is_purchased": False
+                })
+
+        previous = BusinessService.get_latest_shopping_list(business_id)
+        if previous:
+            for it in previous.get("items", []):
+                if it.get("is_manual"):
+                    items_list.append(dict(it))
+        for idx, it in enumerate(items_list, 1):
+            it["id"] = idx
+
+        list_id = previous.get("id") if previous else f"shop_{uuid.uuid4().hex[:8]}"
         shopping_list = {
             "id": list_id,
             "title": f"Shopping List - {datetime.datetime.now().strftime('%b %d, %Y')}",
@@ -473,6 +556,8 @@ class BusinessService:
         today_orders_count = 0
         pending_orders_count = 0
         total_sales = 0.0
+        cash_received = 0.0
+        unpaid_amount = 0.0
 
         for o in all_orders:
             status = o.get("status", "New")
@@ -481,6 +566,11 @@ class BusinessService:
 
             if status != "Cancelled":
                 total_sales += tot
+                # Money position is taken per order (same source as the Orders tab), so a cancelled
+                # order's advance can no longer reduce what other orders still owe.
+                paid_here = sum(float(p.get("amount", 0.0)) for p in o.get("payments", []) if not p.get("reversal_reference"))
+                cash_received += paid_here
+                unpaid_amount += max(0.0, tot - paid_here)
                 d_str = o.get("deadline")
                 if d_str:
                     try:
@@ -495,10 +585,6 @@ class BusinessService:
 
                 if status in ["New", "Confirmed", "In Progress", "Ready"]:
                     pending_orders_count += 1
-
-        all_payments = FirestoreDB.list_documents(business_id, "payments")
-        total_payments = sum(float(p.get("amount", 0.0)) for p in all_payments if not p.get("reversal_reference"))
-        unpaid_amount = max(0.0, total_sales - total_payments)
 
         all_inventory = FirestoreDB.list_documents(business_id, "inventory")
         low_stock_count = 0
@@ -553,6 +639,7 @@ class BusinessService:
             "today_orders_count": today_orders_count,
             "pending_orders_count": pending_orders_count,
             "unpaid_amount": unpaid_amount,
+            "cash_received": cash_received,
             "low_stock_count": low_stock_count,
             "weekly_sales": weekly_sales,
             "hunar_briefing": hunar_briefing,

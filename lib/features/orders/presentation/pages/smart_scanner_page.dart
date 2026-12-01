@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
@@ -53,8 +54,16 @@ class _SmartScannerPageState extends State<SmartScannerPage> {
 
     setState(() => _isAnalyzing = true);
     try {
+      String? imageBase64;
+      if (_selectedImage != null) {
+        final bytes = await _selectedImage!.readAsBytes();
+        imageBase64 = base64Encode(bytes);
+      }
       final repo = getIt<AssistantRepository>();
-      final reply = await repo.analyzeOrder(message: text);
+      final reply = await repo.analyzeOrder(
+        message: text.isNotEmpty ? text : 'Extract customer inquiry details from this screenshot',
+        imageBase64: imageBase64,
+      );
       final data = reply.cardData ?? reply.pendingAction?.payload;
       
       if (data == null) {
@@ -101,7 +110,7 @@ class _SmartScannerPageState extends State<SmartScannerPage> {
             DateTime.now().add(const Duration(days: 2));
 
         final createdOrder = await ordersRepo.createOrder(
-          customerName: _extractedData!['customer_name'] ?? 'Direct Customer',
+          customerName: _extractedData!['customer_name'] ?? 'Customer',
           deadline: deadline,
           items: [
             {
@@ -305,7 +314,7 @@ class _SmartScannerPageState extends State<SmartScannerPage> {
                     _buildExtractedRow('Quantity / Units', '${_extractedData!['quantity'] ?? 1}'),
                     _buildExtractedRow('Customization / Note', _extractedData!['customization']?.toString() ?? 'Standard'),
                     _buildExtractedRow('Deadline', _extractedData!['deadline']?.toString() ?? 'Pending confirmation'),
-                    _buildExtractedRow('Customer', _extractedData!['customer_name']?.toString() ?? 'Direct Customer'),
+                    _buildExtractedRow('Customer', _extractedData!['customer_name']?.toString() ?? 'Customer'),
                     _buildExtractedRow(
                       'Recommended Price',
                       AppFormatters.formatCurrency((_extractedData!['total_price'] as num?)?.toDouble() ?? 0.0),

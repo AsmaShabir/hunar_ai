@@ -6,6 +6,7 @@ from app.firestore_db import FirestoreDB, utcnow_iso
 from app.services.business_service import BusinessService
 from app.schemas import PricingCalculationRequest
 from app.agents.intent import names_match
+from app.timeutil import parse_aware
 
 class AgentToolRegistry:
 
@@ -96,7 +97,7 @@ class AgentToolRegistry:
             d_str = o.get("deadline")
             if d_str:
                 try:
-                    d_dt = datetime.datetime.fromisoformat(d_str.replace("Z", "+00:00"))
+                    d_dt = parse_aware(d_str)
                     if now.replace(hour=0, minute=0, second=0) <= d_dt <= target:
                         paid = float(o.get("paid_amount", 0.0))
                         tot = float(o.get("total_amount", 0.0))
@@ -119,10 +120,7 @@ class AgentToolRegistry:
 
     def check_production_capacity(self, date_str: str, duration_minutes: int = 120) -> Dict[str, Any]:
         """Check available production slots and conflicts for a given date."""
-        try:
-            target_date = datetime.datetime.fromisoformat(date_str)
-        except Exception:
-            target_date = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=1)
+        target_date = parse_aware(date_str) or (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=1))
 
         capacity_info = BusinessService.check_schedule_capacity(self.business_id, target_date, duration_minutes)
         summary = "Production availability checked: Capacity available" if capacity_info["capacity_available"] else "Schedule conflict detected: Capacity reached"
@@ -186,10 +184,7 @@ class AgentToolRegistry:
 
         deadline = None
         if deadline_str:
-            try:
-                deadline = datetime.datetime.fromisoformat(deadline_str)
-            except Exception:
-                deadline = None
+            deadline = parse_aware(deadline_str)
 
         warnings = []
         if deadline is not None:
@@ -499,7 +494,7 @@ class AgentToolRegistry:
             d_str = o.get("deadline")
             if d_str and o.get("status") != "Cancelled":
                 try:
-                    d_dt = datetime.datetime.fromisoformat(d_str.replace("Z", "+00:00"))
+                    d_dt = parse_aware(d_str)
                     if d_start <= d_dt <= d_end:
                         today_orders.append(o)
                 except Exception:

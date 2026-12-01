@@ -12,9 +12,8 @@ import re
 from dataclasses import dataclass
 from typing import Optional, Sequence, Tuple, List
 
-# Pakistan Standard Time (no daylight saving). Order deadlines are interpreted in this zone so
-# "Tuesday 2 pm" means 2 pm for the owner, not 2 pm UTC.
-PKT = datetime.timezone(datetime.timedelta(hours=5))
+# Order deadlines are interpreted in Pakistan time so "Tuesday 2 pm" means 2 pm for the owner, not 2 pm UTC.
+from app.timeutil import PKT
 
 PIPELINE_STATUSES = ("New", "Confirmed", "In Progress", "Ready")
 REQUIREMENT_STATUSES = ("Confirmed", "In Progress")

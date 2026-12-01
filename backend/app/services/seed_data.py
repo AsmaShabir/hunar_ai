@@ -107,6 +107,7 @@ def seed_demo_data(business_id: Any = "default_business", db: Any = None, reset:
         (6, "HN-0006", 6, "Sana Mir", "0302-8889900", now - datetime.timedelta(days=1), "Delivered", 2200.0, 1050.0, 2200.0, 0.0, "Paid", "Pickup", "Belgian chocolate brownies box")
     ]
     for o_id, ord_num, c_id, c_name, c_phone, dline, status, total, cost, paid, rem, pay_st, del_m, custom in sample_orders:
+        booked_at = (now - datetime.timedelta(days=6 - o_id)).isoformat()  # booked over the past week
         FirestoreDB.save_document(business_id, "orders", str(o_id), {
             "id": o_id,
             "order_number": ord_num,
@@ -146,7 +147,7 @@ def seed_demo_data(business_id: Any = "default_business", db: Any = None, reset:
                 }
             ] if paid > 0 else [],
             "tasks": [],
-            "created_at": utcnow_iso(),
+            "created_at": booked_at,
             "updated_at": utcnow_iso()
         })
     print(f"Database successfully seeded for business '{business_id}'!")

@@ -185,3 +185,44 @@ def test_assistant_order_cost_is_per_unit_so_profit_is_not_wiped_out(client):
     item = order["items"][0]
     assert item["estimated_unit_cost"] * item["quantity"] == pytest.approx(payload["cost_estimate"])
     assert order["total_amount"] - order["cost_estimate"] > 0
+
+
+def test_weekly_sales_show_what_was_booked_each_day(client):
+    FirestoreDB._local_store[BIZ]["orders"].clear()
+    assert [d["sales"] for d in client.get("/business/dashboard").json()["weekly_sales"]] == [0.0] * 7
+
+    a = new_order(client, "Zoya", qty=1, price=7000)            # booked today, due in the future
+    b = new_order(client, "Hina", qty=1, price=3000)
+    c = new_order(client, "Mina", qty=1, price=9999)
+    client.post(f"/orders/{c['id']}/status", json={"status": "Cancelled"})  # cancelled orders are not sales
+    # move one order's booking date to two days ago
+    doc = next(o for o in FirestoreDB.list_documents(BIZ, "orders") if o["order_number"] == b["order_number"])
+    doc["created_at"] = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=2)).isoformat()
+    FirestoreDB.save_document(BIZ, "orders", doc["id"], doc)
+
+    week = client.get("/business/dashboard").json()["weekly_sales"]
+    assert len(week) == 7
+    assert week[-1]["sales"] == 7000 and week[-1]["amount"] == 7000     # today
+    assert week[-3]["sales"] == 3000                                    # two days ago
+    assert sum(d["sales"] for d in week) == 10000
+
+
+def test_a_deadline_without_a_time_zone_is_not_lost_from_totals(client):
+    """Older app builds sent the phone's local time with no zone; such orders used to vanish from the dashboard."""
+    FirestoreDB._local_store[BIZ]["orders"].clear()
+    naive = (datetime.datetime.now() + datetime.timedelta(hours=1)).replace(microsecond=0).isoformat()  # no offset
+    assert "+" not in naive and "Z" not in naive
+    created = client.post("/orders", json={"customer_name": "Nida", "deadline": naive,
+                                           "items": [{"product_id": None, "quantity": 1, "unit_price": 5000, "estimated_unit_cost": 2000}]})
+    assert created.status_code == 200, created.text
+    assert datetime.datetime.fromisoformat(created.json()["deadline"]).tzinfo is not None  # stored unambiguously
+
+    # an already-stored zone-less deadline (written by an older build) is still counted
+    doc = FirestoreDB.list_documents(BIZ, "orders")[0]
+    doc["deadline"] = naive
+    FirestoreDB.save_document(BIZ, "orders", doc["id"], doc)
+    dash = client.get("/business/dashboard").json()
+    assert dash["monthly_revenue"] == 5000
+    assert client.post("/schedule/capacity-check", json={"deadline": naive, "duration_minutes": 60}).json()["current_day_orders"] == 1
+    reply = client.post("/agent/chat", json={"message": "kitne orders hain?"}).json()["reply"]
+    assert "Nida" in reply

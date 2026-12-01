@@ -14,6 +14,7 @@ from app.schemas import AgentChatResponse, AgentActionProposal, ToolActivitySumm
 from app.services.business_service import BusinessService
 from app.agents import intent as nlu
 from app.agents.intent import PKT, PIPELINE_STATUSES, REQUIREMENT_STATUSES
+from app.timeutil import parse_aware
 
 # After Gemini fails (no billing, quota, network) skip it for a while instead of paying a
 # failed round trip on every message.
@@ -25,6 +26,12 @@ NOT_A_NAME = {
     "cake", "cakes", "order", "urgent", "sham", "me", "direct", "mujhe", "aap", "hum", "hamein", "assalam",
     "hello", "thanks", "please", "customer", "walk", "birthday", "happy", "named", "name", "called",
     "is", "client", "naam",
+}
+# Words that are never part of a product description ("a", "pounds", "create", ...)
+PRODUCT_STOPWORDS = {
+    "my", "one", "two", "three", "four", "five", "six", "new", "create", "make", "name", "named", "is", "customer",
+    "client", "me", "price", "pounds", "pound", "lbs", "lb", "kg", "piece", "pieces", "this", "that", "some", "any",
+    "custom", "fresh", "special", "want", "need", "order", "bana", "do", "dein", "de",
 }
 # Words that can trail a captured name ("Ahmad of chocolate cake") but are not part of it
 NAME_STOPWORDS = {
@@ -253,13 +260,8 @@ class HunarCoordinatorAgent:
 
     @staticmethod
     def _deadline_local(order: Dict[str, Any]) -> Optional[datetime.datetime]:
-        try:
-            d = datetime.datetime.fromisoformat(str(order.get("deadline", "")).replace("Z", "+00:00"))
-        except Exception:
-            return None
-        if d.tzinfo is None:
-            d = d.replace(tzinfo=datetime.timezone.utc)
-        return d.astimezone(PKT)
+        d = parse_aware(order.get("deadline"))
+        return d.astimezone(PKT) if d is not None else None
 
     @classmethod
     def _fmt_due(cls, order: Dict[str, Any]) -> str:
@@ -540,9 +542,12 @@ class HunarCoordinatorAgent:
             return self._answer_orders_and_requirements(raw_message, "SHOPPING_LIST", False, True)
 
         elif intent == "ORDER_PROPOSAL":
-            prod_name = data.get("product_name") or self._extract_product_name(raw_message)
+            found_customer = data.get("customer_name") or self._extract_customer_name(raw_message)
+            cust_name = found_customer or "Walk-in Customer"
+            prod_name = data.get("product_name") or self._extract_product_name(
+                raw_message, exclude=set(nlu.normalize(found_customer or "").split())
+            )
             qty = float(data.get("quantity") or self._extract_quantity(raw_message) or 1.0)
-            cust_name = data.get("customer_name") or self._extract_customer_name(raw_message) or "Walk-in Customer"
             customization = data.get("customization") or self._extract_customization(raw_message)
             # Only use a due date/time the message actually states - never invent one.
             due_date, due_time = nlu.extract_deadline_parts(raw_message)
@@ -696,7 +701,7 @@ class HunarCoordinatorAgent:
 
         return None
 
-    def _extract_product_name(self, text: str) -> str:
+    def _extract_product_name(self, text: str, exclude: Any = ()) -> str:
         text_lower = text.lower()
 
         # 1. Well-known flavours, tolerant of typos ("stawbeery" -> Strawberry)
@@ -712,13 +717,24 @@ class HunarCoordinatorAgent:
             if any(k in tokens for k in keywords):
                 return p.get("name")
 
-        # 3. Dynamic flavor detection: e.g. "Oreo cake", "Carrot cake", "Pistachio cake"
-        match = re.search(r'([A-Za-z]+)\s+cake', text_lower)
-        if match:
-            flavor_word = match.group(1).strip()
-            if flavor_word not in ["a", "the", "this", "my", "pounds", "pound", "order", "make", "new", "fresh", "custom", "theme", "one", "two", "three", "pm", "am"] \
-                    and flavor_word not in nlu.WEEKDAYS:
-                return f"{flavor_word.capitalize()} Cake"
+        # 3. Describe the cake from the words just before "cake": "frozen themed cake" -> Frozen Themed Cake,
+        #    leaving out filler, quantities, days and the customer's own name.
+        tokens = nlu.normalize(text).split()
+        for i, tok in enumerate(tokens):
+            if tok not in ("cake", "cakes"):
+                continue
+            words: List[str] = []
+            j = i - 1
+            while j >= 0 and len(words) < 2:
+                w = tokens[j]
+                if (not w.isalpha() or w in PRODUCT_STOPWORDS or w in NAME_STOPWORDS or w in nlu.WEEKDAYS
+                        or w in nlu.MONTHS or w in exclude):
+                    break
+                words.insert(0, w)
+                j -= 1
+            if words:
+                return " ".join(w.capitalize() for w in words) + " Cake"
+            break
 
         if "suit" in text_lower or "kurti" in text_lower or "dress" in text_lower:
             return "Custom Tailored Suit"

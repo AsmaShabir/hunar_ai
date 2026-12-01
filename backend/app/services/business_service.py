@@ -4,6 +4,7 @@ import uuid
 from typing import Dict, Any, List, Optional
 from app.firestore_db import FirestoreDB, utcnow_iso
 from app.schemas import PricingCalculationResponse, PricingCalculationRequest
+from app.timeutil import PKT, parse_aware
 
 class BusinessService:
 
@@ -65,6 +66,8 @@ class BusinessService:
         profile = BusinessService.get_or_create_business_profile(business_id)
         if target_date is None:
             target_date = datetime.datetime.now(datetime.timezone.utc)
+        elif target_date.tzinfo is None:
+            target_date = target_date.replace(tzinfo=PKT)  # compare like with like
 
         day_start = target_date.replace(hour=0, minute=0, second=0, microsecond=0)
         day_end = target_date.replace(hour=23, minute=59, second=59, microsecond=999999)
@@ -76,12 +79,9 @@ class BusinessService:
                 continue
             d_str = o.get("deadline")
             if d_str:
-                try:
-                    d_dt = datetime.datetime.fromisoformat(d_str.replace("Z", "+00:00"))
-                    if day_start <= d_dt <= day_end:
-                        existing_orders.append(o)
-                except Exception:
-                    pass
+                d_dt = parse_aware(d_str)
+                if d_dt is not None and day_start <= d_dt <= day_end:
+                    existing_orders.append(o)
 
         orders_count = len(existing_orders)
         workload_minutes = sum(
@@ -255,6 +255,8 @@ class BusinessService:
         remaining_balance = max(0.0, subtotal - paid_amount)
         payment_status = "Paid" if remaining_balance == 0 else ("Partial" if paid_amount > 0 else "Unpaid")
 
+        if isinstance(deadline, datetime.datetime) and deadline.tzinfo is None:
+            deadline = deadline.replace(tzinfo=PKT)  # older app builds sent the phone's local time without a zone
         deadline_str = deadline.isoformat() if isinstance(deadline, datetime.datetime) else str(deadline)
 
         order_record = {
@@ -589,8 +591,8 @@ class BusinessService:
                 unpaid_amount += max(0.0, tot - paid_here)
                 d_str = o.get("deadline")
                 if d_str:
-                    try:
-                        d_dt = datetime.datetime.fromisoformat(d_str.replace("Z", "+00:00"))
+                    d_dt = parse_aware(d_str)
+                    if d_dt is not None:
                         if start_of_month <= d_dt < start_of_next_month:
                             monthly_revenue += tot
                             monthly_cost += cost
@@ -598,8 +600,6 @@ class BusinessService:
                             prev_month_revenue += tot
                         if start_of_today <= d_dt <= end_of_today:
                             today_orders_count += 1
-                    except Exception:
-                        pass
 
                 if status in ["New", "Confirmed", "In Progress", "Ready"]:
                     pending_orders_count += 1
@@ -613,29 +613,30 @@ class BusinessService:
             if (qty - res) <= thresh:
                 low_stock_count += 1
 
-        # 7-day sales breakdown
+        # 7-day sales breakdown: what was booked each day (by when the order was placed, in Pakistan time).
+        # Counting by due date left the chart empty, because new orders are always due in the future.
+        local_now = now.astimezone(PKT)
+        booked: Dict[datetime.date, float] = {}
+        for o in all_orders:
+            if o.get("status") == "Cancelled":
+                continue
+            try:
+                placed = datetime.datetime.fromisoformat(str(o.get("created_at", "")).replace("Z", "+00:00"))
+                if placed.tzinfo is None:
+                    placed = placed.replace(tzinfo=datetime.timezone.utc)
+                day = placed.astimezone(PKT).date()
+                booked[day] = booked.get(day, 0.0) + float(o.get("total_amount", 0.0))
+            except Exception:
+                pass
+
         weekly_sales = []
         for i in range(6, -1, -1):
-            day_target = now - datetime.timedelta(days=i)
-            day_name = day_target.strftime("%a")
-            d_start = day_target.replace(hour=0, minute=0, second=0, microsecond=0)
-            d_end = day_target.replace(hour=23, minute=59, second=59, microsecond=999999)
-
-            d_sales = 0.0
-            for o in all_orders:
-                if o.get("status") != "Cancelled":
-                    d_str = o.get("deadline")
-                    if d_str:
-                        try:
-                            d_dt = datetime.datetime.fromisoformat(d_str.replace("Z", "+00:00"))
-                            if d_start <= d_dt <= d_end:
-                                d_sales += float(o.get("total_amount", 0.0))
-                        except Exception:
-                            pass
-
+            day_target = local_now - datetime.timedelta(days=i)
+            d_sales = booked.get(day_target.date(), 0.0)
             weekly_sales.append({
-                "day": day_name,
-                "amount": d_sales,
+                "day": day_target.strftime("%a"),
+                "sales": d_sales,
+                "amount": d_sales,  # kept for older app versions
                 "date": day_target.strftime("%Y-%m-%d")
             })
 

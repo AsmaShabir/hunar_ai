@@ -380,3 +380,23 @@ def test_a_similar_name_is_not_mistaken_for_an_existing_customer(client):
     assert pay["pending_action"] is None or pay["pending_action"]["payload"]["customer_name"] != "Ayesha Tariq"
     ayesha = chat(client, "Ayesha ne 500 advance diya")
     assert ayesha["pending_action"]["payload"]["customer_name"] == "Ayesha Tariq"
+
+
+@pytest.mark.parametrize("message,product", [
+    ("create an order . customer name is Esha . frozen themed cake , 3 pounds . price is 8 thousand", "Frozen Themed Cake"),
+    ("customer Esha oreo cake 2 pounds friday 5pm", "Oreo Cake"),    # the customer's name is not part of the product
+    ("order for Hamza a themed cake 1 pound tomorrow 4pm", "Themed Cake"),
+    ("Mujhe 2 pound cake chahiye kal 5 bje", "Custom Cake"),
+    ("create order for Sara cake 3 pounds friday 5pm", "Custom Cake"),
+])
+def test_custom_cake_names_describe_what_was_asked_for(client, message, product):
+    data = chat(client, message)
+    assert data["pending_action"]["payload"]["product_name"] == product
+
+
+def test_the_exact_message_from_the_app(client):
+    data = chat(client, "create an order . customer name is Esha . frozen themed cake , 3 pounds . price is 8 thousand")
+    payload = data["pending_action"]["payload"]
+    assert (payload["customer_name"], payload["quantity"], payload["total_price"]) == ("Esha", 3.0, 8000)
+    assert payload["customer_id"] is None  # a new customer, not Ayesha
+    assert payload["deadline"] is None and data["missing_information"] == ["due date", "due time"]

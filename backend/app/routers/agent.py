@@ -2,6 +2,7 @@ import json
 import datetime
 from fastapi import APIRouter, Depends, HTTPException
 from app.firebase import get_current_business_id
+from app.timeutil import parse_aware
 from app.firestore_db import FirestoreDB, utcnow_iso
 from typing import Optional
 from app.schemas import (
@@ -87,7 +88,9 @@ def approve_action(
             raw_deadline = req.deadline.isoformat() if (req and req.deadline) else payload.get("deadline")
             if not raw_deadline:
                 raise ValueError("Please choose a due date and time before confirming this order.")
-            deadline = datetime.datetime.fromisoformat(str(raw_deadline).replace("Z", "+00:00"))
+            deadline = parse_aware(raw_deadline)
+            if deadline is None:
+                raise ValueError("That due date and time could not be read.")
 
             cust_id = payload.get("customer_id")
             if not cust_id:

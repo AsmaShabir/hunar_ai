@@ -2,6 +2,7 @@ import datetime
 from typing import List, Optional
 from fastapi import APIRouter, Depends
 from app.firebase import get_current_business_id
+from app.timeutil import parse_aware
 from app.ids import numeric_id
 from app.firestore_db import FirestoreDB, utcnow_iso
 from app.schemas import ScheduleSlotResponse, ScheduleCheckRequest, ScheduleCheckResponse
@@ -31,7 +32,7 @@ def get_schedule(
             d_str = o.get("deadline")
             if d_str:
                 try:
-                    d_dt = datetime.datetime.fromisoformat(d_str.replace("Z", "+00:00"))
+                    d_dt = parse_aware(d_str)
                     if d_start <= d_dt <= d_end:
                         day_orders.append(o)
                 except Exception:

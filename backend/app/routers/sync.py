@@ -3,6 +3,7 @@ from typing import List, Dict, Any, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from app.firebase import get_current_business_id
+from app.timeutil import parse_aware
 from app.firestore_db import FirestoreDB, utcnow_iso
 from app.services.business_service import BusinessService
 
@@ -62,7 +63,7 @@ def push_sync_operations(
 
             if entity_type == "order":
                 deadline_str = payload.get("deadline")
-                deadline_dt = datetime.datetime.fromisoformat(deadline_str.replace("Z", "+00:00")) if deadline_str else datetime.datetime.now(datetime.timezone.utc)
+                deadline_dt = (parse_aware(deadline_str) if deadline_str else None) or datetime.datetime.now(datetime.timezone.utc)
                 # Offline orders carry the customer's name; reuse/create the real customer record
                 cust_id = payload.get("customer_id") or BusinessService.find_or_create_customer(
                     business_id, payload.get("customer_name"), payload.get("customer_phone")

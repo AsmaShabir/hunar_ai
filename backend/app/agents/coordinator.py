@@ -742,6 +742,10 @@ class HunarCoordinatorAgent:
             products = FirestoreDB.list_documents(self.business_id, "products")
             prod = next((p for p in products if prod_name.lower() in p.get("name", "").lower()), None)
             extra_notes: List[str] = []
+            same_first = [c.get("name") for c in FirestoreDB.list_documents(self.business_id, "customers")
+                          if len(cust_name.split()) == 1 and (c.get("name", "").split() or [""])[0].lower() == cust_name.lower()]
+            if len(same_first) > 1:
+                extra_notes.append(f"You have more than one {cust_name} ({', '.join(same_first[:3])}). Please say the full name so the order goes to the right person.")
             matches = self._catalog_matches(raw_message)
             others = [(p, q) for p, q in matches if prod is None or p.get("name") != prod.get("name")]
             if prod is not None and len(matches) > 1 and not data.get("quantity"):
@@ -839,13 +843,51 @@ class HunarCoordinatorAgent:
 
     # --- DYNAMIC EXTRACTION HELPERS ---
 
+    # Words that can follow a first name without being a surname ("Fatima ke liye", "Fatima chocolate cake")
+    NOT_A_SURNAME = {
+        "liye", "lie", "hai", "hain", "hay", "bana", "banao", "banana", "dein", "dena", "den", "karo", "karna",
+        "chahiye", "chahiay", "chaiye", "need", "wants", "wanted", "would", "like", "please", "kindly", "has",
+        "had", "ordered", "paid", "pay", "payment", "advance", "order", "orders", "cake", "cakes", "cupcake",
+        "cupcakes", "brownie", "brownies", "price", "with", "and", "the", "for", "from", "pickup", "delivery",
+        "tomorrow", "today", "wala", "wali", "baqi", "balance", "account", "bhai", "baji", "kal", "aaj", "parson",
+    }
+
+    def _looks_like_surname(self, word: str) -> bool:
+        if not word or not word.isalpha() or len(word) < 3:
+            return False
+        blocked = (NAME_STOPWORDS | NOT_A_NAME | PRODUCT_STOPWORDS | self.NOT_A_SURNAME | GENERIC_PRODUCT_WORDS
+                   | set(nlu.WEEKDAYS) | set(nlu.MONTHS) | set(nlu.NUMBER_WORDS) | set(nlu.PRODUCT_WORDS)
+                   | set(nlu.FLAVOR_WORDS) | set(self._catalog_words()))
+        return word not in blocked
+
     def _extract_customer_name(self, text: str) -> Optional[str]:
-        low = text.lower()
-        for c in FirestoreDB.list_documents(self.business_id, "customers"):
+        tokens = nlu.normalize(text).split()
+        customers = FirestoreDB.list_documents(self.business_id, "customers")
+
+        # 1. A saved customer whose WHOLE name is in the message ("Fatima Ali ka order")
+        whole = [c for c in customers
+                 if len(nlu.normalize(c.get("name", "")).split()) >= 2
+                 and all(w in tokens for w in nlu.normalize(c.get("name", "")).split())]
+        if whole:
+            return max(whole, key=lambda c: len(c.get("name", ""))).get("name", "").strip()
+
+        # 2. A saved customer's first name. If a different surname follows ("Fatima Zahra"), that is a
+        #    different person, not the saved "Fatima Ali".
+        seen_first_names = set()
+        for c in customers:
             full_name = c.get("name", "").strip()
             first_name = full_name.split()[0].lower() if full_name else ""
-            if first_name and len(first_name) >= 3 and re.search(rf"\b{re.escape(first_name)}\b", low):
+            if len(first_name) < 3 or first_name in seen_first_names or first_name not in tokens:
+                continue
+            seen_first_names.add(first_name)
+            i = tokens.index(first_name)
+            following = tokens[i + 1] if i + 1 < len(tokens) else ""
+            if self._looks_like_surname(following):
+                return f"{first_name.capitalize()} {following.capitalize()}"
+            same_first = [x for x in customers if (x.get("name", "").split() or [""])[0].lower() == first_name]
+            if len(same_first) == 1:
                 return full_name
+            return first_name.capitalize()  # several people share this first name: do not pick one for the owner
 
         def clean(candidate: str) -> Optional[str]:
             """Drop trailing filler ('Ahmad of' -> 'Ahmad') and reject non-names."""

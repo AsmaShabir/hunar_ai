@@ -351,3 +351,40 @@ def test_demo_data_in_production_only_fills_an_empty_workspace(client, monkeypat
     _, cake, _ = setup_bakery(client)
     make_order(client, cake, qty=1)
     assert client.post("/business/demo/seed").status_code == 403  # a real business is never touched
+
+
+@pytest.mark.parametrize("message,expected", [
+    ("make order of fatima zahra chocolate cake 2 pound friday 5pm", "Fatima Zahra"),
+    ("Fatima Zahra ke liye chocolate cake 2 pound friday 5pm", "Fatima Zahra"),
+    ("create an order for Fatima Zahra, chocolate cake, 2 pound, friday 5pm", "Fatima Zahra"),
+    ("fatima ali ka chocolate cake 2 pound order friday 5pm", "Fatima Ali"),
+    ("Fatima ke liye chocolate cake 2 pound friday 5pm", "Fatima Ali"),
+])
+def test_a_different_surname_is_a_different_customer(client, message, expected):
+    setup_bakery(client)  # saves "Fatima Ali"
+    payload = chat(client, message)["pending_action"]["payload"]
+    assert payload["customer_name"] == expected
+    assert payload["product_name"] == "Chocolate Cake"
+    if expected == "Fatima Zahra":
+        assert payload["customer_id"] is None  # not Fatima Ali's record
+
+
+def test_new_surname_gets_its_own_customer_and_orders_stay_separate(client):
+    setup_bakery(client)
+    first = chat(client, "make order of fatima zahra chocolate cake 2 pound friday 5pm")
+    assert client.post(f"/agent/actions/{first['pending_action']['id']}/approve").status_code == 200
+    names = sorted(c["name"] for c in client.get("/customers").json())
+    assert names == ["Fatima Ali", "Fatima Zahra"]
+    second = chat(client, "Fatima Zahra ke liye brownie box friday 6pm")
+    assert second["pending_action"]["payload"]["customer_name"] == "Fatima Zahra"
+    assert second["pending_action"]["payload"]["customer_id"] is not None  # now a saved customer
+    orders = client.get("/orders").json()
+    assert [o["customer_name"] for o in orders] == ["Fatima Zahra"]
+
+
+def test_two_customers_with_the_same_first_name_ask_for_the_full_name(client):
+    setup_bakery(client)
+    client.post("/customers", json={"name": "Fatima Zahra"})
+    data = chat(client, "Fatima ke liye chocolate cake friday 5pm")
+    assert data["pending_action"]["payload"]["customer_name"] == "Fatima"
+    assert any("more than one Fatima" in w for w in data["pending_action"]["warnings"])

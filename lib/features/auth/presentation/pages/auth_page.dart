@@ -201,8 +201,8 @@ class _AuthPageState extends State<AuthPage> with SingleTickerProviderStateMixin
                         labelStyle: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
                         indicatorWeight: 3,
                         tabs: const [
-                          Tab(text: 'Sign In'),
-                          Tab(text: 'Create Account'),
+                          Tab(child: FittedBox(fit: BoxFit.scaleDown, child: Text('Sign In'))),
+                          Tab(child: FittedBox(fit: BoxFit.scaleDown, child: Text('Create Account'))),
                         ],
                       ),
                       Padding(

@@ -3,6 +3,7 @@ import 'package:printing/printing.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import '../../../../core/constants/app_colors.dart';
+import '../../../../core/network/api_client.dart';
 import '../../../../core/utils/formatters.dart';
 import '../../../../core/widgets/app_toast.dart';
 import '../../../../injection/service_locator.dart';
@@ -61,6 +62,13 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
   Future<void> _generateAndPrintPdf() async {
     if (_order == null) return;
     final pdf = pw.Document();
+    // The invoice carries the owner's own business name; offline or on any failure it falls back to "Invoice".
+    var businessName = 'Invoice';
+    try {
+      final res = await getIt<ApiClient>().get('/business/profile');
+      final name = res.data?['business_name']?.toString().trim();
+      if (name != null && name.isNotEmpty && name != 'My Business') businessName = name;
+    } catch (_) {}
 
     pdf.addPage(
       pw.Page(
@@ -77,7 +85,7 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
                     pw.Column(
                       crossAxisAlignment: pw.CrossAxisAlignment.start,
                       children: [
-                        pw.Text('Hunar Business Order', style: pw.TextStyle(fontSize: 22, fontWeight: pw.FontWeight.bold, color: PdfColors.purple900)),
+                        pw.Text(businessName, style: pw.TextStyle(fontSize: 22, fontWeight: pw.FontWeight.bold, color: PdfColors.purple900)),
                         pw.Text('Your talent. Our intelligence.', style: const pw.TextStyle(fontSize: 11, color: PdfColors.grey700)),
                       ],
                     ),
@@ -150,6 +158,7 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
   void _showRecordPaymentSheet() {
     final amtController = TextEditingController(text: _order?.remainingBalance.toInt().toString());
     String method = 'Cash';
+    String? amountError;
 
     showModalBottomSheet(
       context: context,
@@ -177,7 +186,7 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
                   TextField(
                     controller: amtController,
                     keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(labelText: 'Amount (PKR)', prefixText: 'Rs. '),
+                    decoration: InputDecoration(labelText: 'Amount (PKR)', prefixText: 'Rs. ', errorText: amountError),
                   ),
                   const SizedBox(height: 14),
                   DropdownButtonFormField<String>(
@@ -191,13 +200,25 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
                   const SizedBox(height: 22),
                   ElevatedButton(
                     onPressed: () async {
-                      Navigator.pop(ctx);
                       final amt = double.tryParse(amtController.text.trim()) ?? 0.0;
-                      if (amt > 0) {
+                      final remaining = _order?.remainingBalance ?? 0;
+                      if (amt <= 0) {
+                        setSheetState(() => amountError = 'Enter an amount above 0');
+                        return;
+                      }
+                      if (amt > remaining + 0.01) {
+                        setSheetState(() => amountError = 'More than the remaining ${AppFormatters.formatCurrency(remaining)}');
+                        return;
+                      }
+                      Navigator.pop(ctx);
+                      try {
                         final finRepo = getIt<FinanceRepository>();
                         await finRepo.recordPayment(orderId: widget.orderId, amount: amt, method: method);
-                        _fetchOrder();
+                        if (mounted) AppToast.showSuccess(context, 'Payment of ${AppFormatters.formatCurrency(amt)} recorded.');
+                      } catch (e) {
+                        if (mounted) AppToast.showError(context, e);
                       }
+                      _fetchOrder();
                     },
                     child: const Text('Save Payment Record'),
                   ),

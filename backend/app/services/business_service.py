@@ -6,6 +6,10 @@ from app.firestore_db import FirestoreDB, utcnow_iso
 from app.schemas import PricingCalculationResponse, PricingCalculationRequest
 from app.timeutil import PKT, parse_aware
 
+ORDER_FLOW = ["New", "Confirmed", "In Progress", "Ready", "Delivered"]
+ORDER_FINAL_STATUSES = ("Delivered", "Cancelled")
+
+
 class BusinessService:
 
     @staticmethod
@@ -173,6 +177,16 @@ class BusinessService:
             if existing:
                 return existing
 
+        if not items:
+            raise ValueError("An order needs at least one item.")
+        for item_data in items:
+            if float(item_data.get("quantity", 1.0)) <= 0:
+                raise ValueError("Item quantity must be greater than zero.")
+            if float(item_data.get("unit_price", 0.0)) < 0 or float(item_data.get("estimated_unit_cost", 0.0)) < 0:
+                raise ValueError("Item prices cannot be negative.")
+        if float(advance_payment or 0.0) < 0:
+            raise ValueError("The advance payment cannot be negative.")
+
         all_orders = FirestoreDB.list_documents(business_id, "orders")
         order_count = len(all_orders)
         if not order_number:
@@ -314,6 +328,9 @@ class BusinessService:
         if not order:
             raise ValueError(f"Order #{order_id} not found.")
 
+        if order.get("status") == "Cancelled":
+            raise ValueError("This order is cancelled, so a payment cannot be recorded against it.")
+
         existing_payments = order.get("payments", [])
         paid_so_far = sum(float(p.get("amount", 0.0)) for p in existing_payments if not p.get("reversal_reference"))
         remaining = float(order.get("total_amount", 0.0)) - paid_so_far
@@ -374,6 +391,12 @@ class BusinessService:
             raise ValueError(f"Invalid status: {new_status}. Must be one of {valid_statuses}")
 
         old_status = order.get("status")
+        if new_status == old_status:
+            return order  # nothing to do; never touch stock twice
+        if old_status in ORDER_FINAL_STATUSES:
+            raise ValueError(f"A {old_status} order cannot be changed to {new_status}.")
+        if new_status != "Cancelled" and ORDER_FLOW.index(new_status) < ORDER_FLOW.index(old_status if old_status in ORDER_FLOW else "New"):
+            raise ValueError(f"An order cannot move back from {old_status} to {new_status}.")
         order["status"] = new_status
         order["updated_at"] = utcnow_iso()
 

@@ -153,6 +153,8 @@ def reject_action(
     action = FirestoreDB.get_document(business_id, "agent_actions", action_id)
     if not action:
         raise HTTPException(status_code=404, detail="Action proposal not found")
+    if action.get("status") == "executed":
+        raise HTTPException(status_code=400, detail="Action has already been executed and cannot be rejected.")
     action["status"] = "rejected"
     FirestoreDB.save_document(business_id, "agent_actions", action_id, action)
     return {"status": "success", "message": "Action proposal rejected."}

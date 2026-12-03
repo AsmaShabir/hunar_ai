@@ -74,16 +74,19 @@ def create_manual_order(
         cust_id = BusinessService.find_or_create_customer(business_id, req.customer_name, req.customer_phone)
 
     items_data = [item.model_dump() for item in req.items]
-    order_data = BusinessService.create_order(
-        business_id=business_id,
-        customer_id=cust_id,
-        deadline=req.deadline,
-        items=items_data,
-        customization=req.customization,
-        delivery_method=req.delivery_method or "Pickup",
-        notes=req.notes,
-        advance_payment=req.advance_payment or 0.0
-    )
+    try:
+        order_data = BusinessService.create_order(
+            business_id=business_id,
+            customer_id=cust_id,
+            deadline=req.deadline,
+            items=items_data,
+            customization=req.customization,
+            delivery_method=req.delivery_method or "Pickup",
+            notes=req.notes,
+            advance_payment=req.advance_payment or 0.0
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     return _format_order(order_data)
 
 @router.get("/{order_id}", response_model=OrderResponse)
@@ -119,11 +122,17 @@ def update_order(
     if not target_order:
         raise HTTPException(status_code=404, detail="Order not found")
 
-    for k, v in req.model_dump(exclude_unset=True).items():
-        if k == "status" and v:
-            BusinessService.update_order_status(business_id, target_doc_id, v)
-        else:
-            target_order[k] = v
+    changes = req.model_dump(exclude_unset=True)
+    new_status = changes.pop("status", None)
+    if new_status:
+        try:
+            BusinessService.update_order_status(business_id, target_doc_id, new_status)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        # the status change already saved the order; reload so the other edits do not overwrite it
+        target_order = FirestoreDB.get_document(business_id, "orders", target_doc_id) or target_order
+    for k, v in changes.items():
+        target_order[k] = v
 
     FirestoreDB.save_document(business_id, "orders", target_doc_id, target_order)
     return _format_order(target_order)

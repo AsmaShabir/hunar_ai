@@ -19,19 +19,23 @@ from app.timeutil import parse_aware
 # After Gemini fails (no billing, quota, network) skip it for a while instead of paying a
 # failed round trip on every message.
 GEMINI_RETRY_SECONDS = 300
+IMAGE_ONLY_PLACEHOLDER = "extract customer inquiry details from this screenshot"
 _gemini_retry_at: float = 0.0
 
 GENERIC_PRODUCT_WORDS = {"cake", "cakes", "box", "boxes", "deluxe", "order", "special", "fresh", "custom", "celebration", "baked", "home"}
 NOT_A_NAME = {
     "cake", "cakes", "order", "urgent", "sham", "me", "direct", "mujhe", "aap", "hum", "hamein", "assalam",
     "hello", "thanks", "please", "customer", "walk", "birthday", "happy", "named", "name", "called",
-    "is", "client", "naam",
+    "is", "client", "naam", "delivery", "deliver", "pickup", "pick", "price", "decoration", "pink", "red",
+    "blue", "green", "white", "yellow", "black", "gold", "advance", "budget", "tomorrow", "today", "kal",
+    "aaj", "inquiry", "details", "rs", "pkr", "pound", "pounds",
 }
 # Words that are never part of a product description ("a", "pounds", "create", ...)
 PRODUCT_STOPWORDS = {
     "my", "one", "two", "three", "four", "five", "six", "new", "create", "make", "name", "named", "is", "customer",
     "client", "me", "price", "pounds", "pound", "lbs", "lb", "kg", "piece", "pieces", "this", "that", "some", "any",
     "custom", "fresh", "special", "want", "need", "order", "bana", "do", "dein", "de",
+    "mujhe", "i", "a", "an", "the", "please", "chahiye", "chahiay", "ek", "aik", "mera", "meri", "hamein",
 }
 # Words that can trail a captured name ("Ahmad of chocolate cake") but are not part of it
 NAME_STOPWORDS = {
@@ -76,6 +80,34 @@ class HunarCoordinatorAgent:
             "created_at": utcnow_iso()
         })
 
+        # A screenshot is turned into text first (needs Gemini vision). Without it the owner is told so,
+        # instead of being shown an order card invented from nothing.
+        from_image = False
+        if image_base64 and (not message.strip() or message.strip().lower().startswith(IMAGE_ONLY_PLACEHOLDER)):
+            text = self._transcribe_image(image_base64)
+            if not text:
+                response = AgentChatResponse(
+                    session_id=self.session_id,
+                    reply=("I can't read screenshots right now. Please type or paste the customer's message "
+                           "(product, quantity, day) and I'll prepare the order."),
+                    intent="IMAGE_UNREADABLE",
+                    missing_information=["customer message text"],
+                    suggestions=["Paste the message", "Show me today's orders"]
+                )
+                self._save_assistant_reply(response)
+                return response
+            message, from_image = text, True
+            if force_intent == "ORDER_PROPOSAL" and nlu.classify(message, catalog_words=self._catalog_words()).intent != "ORDER_PROPOSAL":
+                response = AgentChatResponse(
+                    session_id=self.session_id,
+                    reply="That screenshot doesn't look like a customer order inquiry, so I haven't prepared an order.",
+                    intent="NOT_AN_ORDER",
+                    suggestions=["Paste the message", "Show me today's orders"]
+                )
+                self._save_assistant_reply(response)
+                return response
+            image_base64 = None  # already read; the text drives everything from here
+
         # Business questions and requests are answered by the data-grounded engine below.
         response = self._run_dynamic_agent(message, image_base64, force_intent=force_intent)
 
@@ -93,6 +125,35 @@ class HunarCoordinatorAgent:
 
         self._save_assistant_reply(response)
         return response
+
+    def _transcribe_image(self, image_base64: str) -> Optional[str]:
+        """Read the text of a chat screenshot with Gemini. None when Gemini is unavailable or finds no text."""
+        global _gemini_retry_at
+        if not self._gemini_enabled() or time.monotonic() < _gemini_retry_at:
+            return None
+        try:
+            import base64
+            from google import genai
+            from google.genai import types
+            raw = base64.b64decode(image_base64.split(",")[-1])
+            mime = "image/png" if raw[:8] == b"\x89PNG\r\n\x1a\n" else "image/jpeg"
+            client = genai.Client(api_key=settings.GOOGLE_API_KEY)
+            res = client.models.generate_content(
+                model=settings.GEMINI_MODEL,
+                contents=[
+                    types.Part.from_bytes(data=raw, mime_type=mime),
+                    "Transcribe the customer's chat messages in this screenshot exactly as written, "
+                    "one message per line, in their original language. Output only the text. "
+                    "If the image has no readable chat text, output exactly: NO_TEXT",
+                ],
+                config=types.GenerateContentConfig(temperature=0.0),
+            )
+            text = (res.text or "").strip()
+            return None if not text or text.upper().startswith("NO_TEXT") else text
+        except Exception as e:
+            _gemini_retry_at = time.monotonic() + GEMINI_RETRY_SECONDS
+            print(f"[Gemini Vision Note] {e}")
+            return None
 
     @staticmethod
     def _gemini_enabled() -> bool:
@@ -199,13 +260,21 @@ class HunarCoordinatorAgent:
                 {"intent": "ORDER_PROPOSAL", "advance_payment": understanding.advance_amount}, message
             )
 
+        if intent in ("ORDERS_QUERY", "ORDERS_REQUIREMENTS"):
+            not_found = self._unknown_reference(message)
+            if not_found:
+                return not_found
+
         if intent in ("ORDERS_QUERY", "SHOPPING_LIST", "ORDERS_REQUIREMENTS"):
             wants_orders = intent in ("ORDERS_QUERY", "ORDERS_REQUIREMENTS")
             wants_requirements = intent in ("SHOPPING_LIST", "ORDERS_REQUIREMENTS")
             return self._answer_orders_and_requirements(message, intent, wants_orders, wants_requirements)
 
         if intent == "FINANCE_CHECK":
-            return self._answer_finance()
+            return self._answer_finance(message)
+
+        if intent == "PRODUCTS_QUERY":
+            return self._answer_products()
 
         if intent == "SCHEDULE_CHECK":
             return self._answer_schedule()
@@ -362,9 +431,57 @@ class HunarCoordinatorAgent:
             suggestions=["View Orders Tab", "Check today's priorities", "Record payment"]
         )
 
-    def _answer_finance(self) -> AgentChatResponse:
+    def _find_order_for_message(self, message: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+        """The order the owner is talking about: an order number, a customer's name, or 'this order'."""
+        orders = [o for o in FirestoreDB.list_documents(self.business_id, "orders") if o.get("status") != "Cancelled"]
+        ref = re.search(r"\bHN[-\s]?(\d+)\b", message, re.IGNORECASE)
+        if ref:
+            wanted = int(ref.group(1))
+            for o in orders:
+                m = re.search(r"(\d+)$", str(o.get("order_number", "")))
+                if m and int(m.group(1)) == wanted:
+                    return o, None
+            return None, f"HN-{wanted:04d}"
+        for c in FirestoreDB.list_documents(self.business_id, "customers"):
+            first = (c.get("name", "").split() or [""])[0].lower()
+            if len(first) >= 3 and re.search(rf"\b{re.escape(first)}\b", message.lower()):
+                theirs = [o for o in orders if nlu.names_match(c.get("name", ""), o.get("customer_name", ""))]
+                if theirs:
+                    return max(theirs, key=lambda o: str(o.get("created_at", ""))), None
+        return None, None
+
+    def _answer_finance(self, message: str = "") -> AgentChatResponse:
         all_orders = FirestoreDB.list_documents(self.business_id, "orders")
-        unpaid_orders = [o for o in all_orders if float(o.get("remaining_balance", 0.0)) > 0 and o.get("status") != "Cancelled"]
+        live = [o for o in all_orders if o.get("status") != "Cancelled"]
+
+        specific = nlu.has(nlu.normalize(message), "order", "orders", "balance", "baqi", "remaining") if message else False
+        order, missing_ref = self._find_order_for_message(message) if message else (None, None)
+        if missing_ref:
+            return AgentChatResponse(
+                session_id=self.session_id,
+                reply=f"I couldn't find order {missing_ref}. Check the number on the Orders tab.",
+                intent="FINANCE_CHECK",
+                suggestions=["Show orders", "Mera pending payment kya hai?"]
+            )
+        if order is None and specific and nlu.has(nlu.normalize(message), "is order", "this order", "iss order", "is ka", "us order") and live:
+            order = max(live, key=lambda o: str(o.get("created_at", "")))
+        if order is not None:
+            total = float(order.get("total_amount", 0.0))
+            paid = float(order.get("paid_amount", 0.0))
+            remaining = float(order.get("remaining_balance", max(0.0, total - paid)))
+            self.tools._log_tool_call("get_order_balance", {"order": order.get("order_number")}, {"remaining": remaining},
+                                      f"Balance for {order.get('order_number')}: Rs. {remaining:,.0f} remaining")
+            tail = "It is fully paid." if remaining <= 0 else f"Rs. {remaining:,.0f} is still to be collected."
+            return AgentChatResponse(
+                session_id=self.session_id,
+                reply=(f"Order {order.get('order_number')} for {order.get('customer_name')}: total Rs. {total:,.0f}, "
+                       f"received Rs. {paid:,.0f}. {tail}"),
+                intent="FINANCE_CHECK",
+                executed_tools=self._activity(),
+                suggestions=["Record a payment", "Draft payment reminder", "Show orders"]
+            )
+
+        unpaid_orders = [o for o in live if float(o.get("remaining_balance", 0.0)) > 0]
         total_unpaid = sum(float(o.get("remaining_balance", 0.0)) for o in unpaid_orders)
         total_revenue = sum(float(o.get("paid_amount", 0.0)) for o in all_orders)
 
@@ -379,6 +496,61 @@ class HunarCoordinatorAgent:
             intent="FINANCE_CHECK",
             suggestions=["View Finance Tab", "Draft payment reminder", "Show orders"]
         )
+
+    def _answer_products(self) -> AgentChatResponse:
+        products = sorted(FirestoreDB.list_documents(self.business_id, "products"), key=lambda p: str(p.get("name", "")))
+        self.tools._log_tool_call("list_products", {}, [p.get("name") for p in products], f"Catalogue checked: {len(products)} product(s)")
+        if not products:
+            reply = "You haven't added any products yet. Add them under Business > Products & Recipes so I can quote orders."
+        else:
+            lines = [f"You sell {len(products)} product(s):"]
+            lines += [f"• {p.get('name')} — Rs. {float(p.get('selling_price', 0.0)):,.0f}" for p in products[:12]]
+            if len(products) > 12:
+                lines.append(f"...and {len(products) - 12} more.")
+            reply = "\n".join(lines)
+        return AgentChatResponse(
+            session_id=self.session_id,
+            reply=reply,
+            intent="PRODUCTS_QUERY",
+            executed_tools=self._activity(),
+            suggestions=["Show me today's orders", "Mera pending payment kya hai?"]
+        )
+
+    def _unknown_reference(self, message: str) -> Optional[AgentChatResponse]:
+        """'Show order HN-9999' / 'orders of Zubaida' when nothing like that exists: say so, do not list others."""
+        ref = re.search(r"\bHN[-\s]?(\d+)\b", message, re.IGNORECASE)
+        if ref:
+            order, missing = self._find_order_for_message(message)
+            if order is None:
+                return AgentChatResponse(
+                    session_id=self.session_id,
+                    reply=f"I couldn't find order HN-{int(ref.group(1)):04d}. Check the number on the Orders tab.",
+                    intent="ORDERS_QUERY", suggestions=["Show me today's orders"]
+                )
+            return None
+        m = re.search(r"\b(?:orders?\s+(?:of|for|from)|of|for)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)\b", message)
+        if m:
+            name = m.group(1)
+            if name.lower() in NOT_A_NAME or name.lower() in nlu.WEEKDAYS or name.lower() in nlu.MONTHS:
+                return None
+            customers = FirestoreDB.list_documents(self.business_id, "customers")
+            orders = FirestoreDB.list_documents(self.business_id, "orders")
+            known = any(nlu.names_match(name, c.get("name", "")) for c in customers) or \
+                any(nlu.names_match(name, o.get("customer_name", "")) for o in orders)
+            if not known:
+                return AgentChatResponse(
+                    session_id=self.session_id,
+                    reply=f"I couldn't find any customer named {name}, so there are no orders to show.",
+                    intent="ORDERS_QUERY", suggestions=["Show me today's orders"]
+                )
+            theirs = [o for o in orders if nlu.names_match(name, o.get("customer_name", "")) and o.get("status") != "Cancelled"]
+            lines = [f"{name} has {len(theirs)} order(s):"] + [
+                f"• #{o.get('order_number')}: Rs. {float(o.get('total_amount', 0.0)):,.0f} · {o.get('status')} · Due {self._fmt_due(o)}"
+                for o in theirs[:6]
+            ]
+            return AgentChatResponse(session_id=self.session_id, reply="\n".join(lines), intent="ORDERS_QUERY",
+                                     suggestions=["Show me today's orders"])
+        return None
 
     def _answer_schedule(self) -> AgentChatResponse:
         upcoming = self.tools.get_upcoming_orders(3)
@@ -564,6 +736,17 @@ class HunarCoordinatorAgent:
 
             products = FirestoreDB.list_documents(self.business_id, "products")
             prod = next((p for p in products if prod_name.lower() in p.get("name", "").lower()), None)
+            extra_notes: List[str] = []
+            matches = self._catalog_matches(raw_message)
+            others = [(p, q) for p, q in matches if prod is None or p.get("name") != prod.get("name")]
+            if prod is not None and len(matches) > 1 and not data.get("quantity"):
+                qty = next((q for p, q in matches if p.get("name") == prod.get("name")), qty)
+            if prod is not None and others:
+                listed = ", ".join(f"{q:g} × {p.get('name')}" for p, q in others)
+                extra_notes.append(f"Your message also mentions {listed}. I can prepare one item per order, so create that as a separate order.")
+            if prod is not None and not data.get("quantity") and re.search(r"\d\s*(?:pounds?|lbs?)\b", raw_message, re.IGNORECASE) \
+                    and not re.search(r"\b(?:pound|lb|kg)\b", str(prod.get("name", "")), re.IGNORECASE):
+                extra_notes.append("I read the pounds as the quantity. If it is one cake of that weight, set quantity 1 and put the weight in the note.")
 
             if prod:
                 selling_price = float(prod.get("selling_price", 3000.0)) * qty
@@ -582,6 +765,9 @@ class HunarCoordinatorAgent:
             # Cost per unit for profit tracking: the catalogue cost, else the price less the default margin
             default_margin = float(FirestoreDB.get_business_profile(self.business_id).get("default_margin", 40.0)) / 100.0
             unit_cost = float(prod.get("estimated_cost", 0.0)) if prod else (selling_price / qty) * (1.0 - default_margin)
+
+            if prod is None and not stated:
+                extra_notes.append(f"'{prod_title}' is not in your products, so Rs. {selling_price:,.0f} is only an estimate from your default margin. Please check the price.")
 
             if deadline_str:
                 self.tools.check_production_capacity(deadline_str)
@@ -607,7 +793,7 @@ class HunarCoordinatorAgent:
                 needed = "due date and time" if len(missing) == 2 else missing[0]
                 due_sentence = f"You haven't told me the {needed}, so please set it on the card before confirming."
 
-            warnings = proposal.get("warnings") or []
+            warnings = (proposal.get("warnings") or []) + extra_notes
             checks = (
                 "Heads-up: " + " ".join(warnings)
                 if warnings else
@@ -701,12 +887,51 @@ class HunarCoordinatorAgent:
 
         return None
 
+    @staticmethod
+    def _stem(word: str) -> str:
+        return word[:-2] if word.endswith("es") and len(word) > 4 else (word[:-1] if word.endswith("s") and len(word) > 3 else word)
+
+    def _catalog_matches(self, text: str) -> List[Tuple[Dict[str, Any], float]]:
+        """Catalogue products named in the message, in the order they appear, each with its quantity."""
+        tokens = [self._stem(t) for t in nlu.normalize(text).split()]
+        found: List[Tuple[int, Dict[str, Any], float]] = []
+        for p in FirestoreDB.list_documents(self.business_id, "products"):
+            keys = [self._stem(w) for w in nlu.normalize(p.get("name", "")).split()
+                    if w not in GENERIC_PRODUCT_WORDS and len(w) > 3 and not w.isdigit()]
+            positions = [i for i, t in enumerate(tokens) if t in keys]
+            if not positions:
+                continue
+            pos = positions[0]
+            qty = 1.0
+            for back in range(1, 4):  # "two chocolate cakes", "1 brownie box"
+                if pos - back < 0:
+                    break
+                w = tokens[pos - back]
+                if w in nlu.NUMBER_WORDS:
+                    qty = float(nlu.NUMBER_WORDS[w]); break
+                if re.fullmatch(r"\d{1,3}(?:\.\d+)?", w):
+                    qty = float(w); break
+            found.append((pos, p, qty))
+        found.sort(key=lambda x: x[0])
+        return [(p, q) for _, p, q in found]
+
     def _extract_product_name(self, text: str, exclude: Any = ()) -> str:
         text_lower = text.lower()
 
-        # 1. Well-known flavours, tolerant of typos ("stawbeery" -> Strawberry)
+        # 1. Well-known flavours, tolerant of typos ("stawbeery" -> Strawberry). A flavour title the
+        #    business does not sell must not hide a real catalogue product ("Fudgy Brownies Box" vs "Brownie Box").
         flavor = nlu.detect_flavor(text)
         if flavor:
+            catalogue = [str(p.get("name", "")).lower() for p in FirestoreDB.list_documents(self.business_id, "products")]
+            if any(flavor.lower() in name for name in catalogue):
+                return flavor
+            matches = self._catalog_matches(text)
+            if matches:
+                return matches[0][0].get("name")
+            # Do not dress a plain "cupcakes"/"brownies" up as a branded product the owner never listed
+            generic = {"Nutella Cupcakes Box": ("nutella", "Cupcakes"), "Fudgy Brownies Box": ("fudgy", "Brownies")}
+            if flavor in generic and generic[flavor][0] not in text_lower:
+                return generic[flavor][1]
             return flavor
 
         # 2. Check catalog products using distinctive non-generic keywords

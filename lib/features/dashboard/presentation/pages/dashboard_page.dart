@@ -95,7 +95,17 @@ class DashboardView extends StatelessWidget {
                 const HunarLogo(size: 32),
                 IconButton(
                   onPressed: () {
-                    AppToast.showInfo(context, 'All business reminders and stock buffers are up to date.');
+                    // Say what is actually due, rather than always claiming everything is fine
+                    final reminders = <String>[
+                      if (data.lowStockCount > 0) '${data.lowStockCount} item(s) are low on stock',
+                      if (data.unpaidAmount > 0) 'Rs. ${data.unpaidAmount.toStringAsFixed(0)} is still unpaid',
+                      if (data.pendingOrdersCount > 0) '${data.pendingOrdersCount} order(s) are pending',
+                    ];
+                    AppToast.showInfo(
+                      context,
+                      reminders.isEmpty ? 'Nothing needs your attention right now.' : '${reminders.join(' · ')}.',
+                      title: 'Reminders',
+                    );
                   },
                   icon: const Icon(Icons.notifications_none_rounded, color: AppColors.textPrimary, size: 26),
                 ),

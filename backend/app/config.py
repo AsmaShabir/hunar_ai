@@ -26,7 +26,7 @@ class Settings:
     # Gemini AI Settings
     GOOGLE_API_KEY: str = os.getenv("GOOGLE_API_KEY", "")
     GEMINI_MODEL: str = os.getenv(
-        "GEMINI_MODEL", "gemini-2.5-flash"
+        "GEMINI_MODEL", "gemini-3.5-flash-lite"
     )
     GOOGLE_GENAI_USE_VERTEXAI: bool = (
         os.getenv("GOOGLE_GENAI_USE_VERTEXAI", "FALSE").upper()

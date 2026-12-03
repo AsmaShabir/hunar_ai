@@ -31,6 +31,9 @@ class InventoryView extends StatelessWidget {
     final costCtrl = TextEditingController(text: '0');
     final thresholdCtrl = TextEditingController(text: '2');
     String? nameError;
+    String? qtyError;
+    String? costError;
+    String? thresholdError;
 
     showDialog(
       context: context,
@@ -57,7 +60,7 @@ class InventoryView extends StatelessWidget {
                       child: TextField(
                         controller: qtyCtrl,
                         keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                        decoration: const InputDecoration(labelText: 'In stock *'),
+                        decoration: InputDecoration(labelText: 'In stock *', errorText: qtyError),
                       ),
                     ),
                     const SizedBox(width: 10),
@@ -73,13 +76,13 @@ class InventoryView extends StatelessWidget {
                 TextField(
                   controller: costCtrl,
                   keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                  decoration: const InputDecoration(labelText: 'Cost per unit (Rs.)'),
+                  decoration: InputDecoration(labelText: 'Cost per unit (Rs.)', errorText: costError),
                 ),
                 const SizedBox(height: 10),
                 TextField(
                   controller: thresholdCtrl,
                   keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                  decoration: const InputDecoration(labelText: 'Warn me when stock falls to'),
+                  decoration: InputDecoration(labelText: 'Warn me when stock falls to', errorText: thresholdError),
                 ),
               ],
             ),
@@ -90,16 +93,31 @@ class InventoryView extends StatelessWidget {
               style: ElevatedButton.styleFrom(backgroundColor: AppColors.primaryPlum),
               onPressed: () {
                 final name = nameCtrl.text.trim();
-                if (name.isEmpty) {
-                  setDialogState(() => nameError = 'Please enter a name');
+                // Empty means "use the default"; anything typed must be a number that is not negative.
+                double? parse(String text, double fallback) =>
+                    text.trim().isEmpty ? fallback : double.tryParse(text.trim());
+                final qty = parse(qtyCtrl.text, 0);
+                final cost = parse(costCtrl.text, 0);
+                final threshold = parse(thresholdCtrl.text, 2);
+                final nameBad = name.isEmpty;
+                final qtyBad = qty == null || qty < 0;
+                final costBad = cost == null || cost < 0;
+                final thresholdBad = threshold == null || threshold < 0;
+                if (nameBad || qtyBad || costBad || thresholdBad) {
+                  setDialogState(() {
+                    nameError = nameBad ? 'Please enter a name' : null;
+                    qtyError = qtyBad ? 'Enter 0 or more' : null;
+                    costError = costBad ? 'Enter 0 or more' : null;
+                    thresholdError = thresholdBad ? 'Enter 0 or more' : null;
+                  });
                   return;
                 }
                 bloc.add(AddInventoryItem(
                   name: name,
                   unit: unitCtrl.text.trim().isEmpty ? 'units' : unitCtrl.text.trim(),
-                  quantity: double.tryParse(qtyCtrl.text.trim()) ?? 0,
-                  costPerUnit: double.tryParse(costCtrl.text.trim()) ?? 0,
-                  lowStockThreshold: double.tryParse(thresholdCtrl.text.trim()) ?? 2,
+                  quantity: qty,
+                  costPerUnit: cost,
+                  lowStockThreshold: threshold,
                 ));
                 Navigator.pop(ctx);
               },

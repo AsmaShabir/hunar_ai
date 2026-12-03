@@ -32,6 +32,11 @@ class _PricingCalculatorPageState extends State<PricingCalculatorPage> {
     final pkg = double.tryParse(_packagingController.text) ?? 0.0;
     final utl = double.tryParse(_utilitiesController.text) ?? 0.0;
     final lbr = double.tryParse(_labourController.text) ?? 0.0;
+    if (ing < 0 || pkg < 0 || utl < 0 || lbr < 0) {
+      // A cost below zero makes no sense; the fields show the message and no price is calculated
+      if (mounted) setState(() => _result = null);
+      return;
+    }
 
     try {
       final repo = getIt<FinanceRepository>();
@@ -146,6 +151,7 @@ class _PricingCalculatorPageState extends State<PricingCalculatorPage> {
         labelText: label,
         prefixText: 'Rs. ',
         isDense: true,
+        errorText: (double.tryParse(controller.text) ?? 0) < 0 ? 'Cost cannot be negative' : null,
       ),
     );
   }

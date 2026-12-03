@@ -36,7 +36,7 @@ Small home-based entrepreneurs in Pakistan frequently handle orders through What
 
 ### Backend (Python FastAPI & Google ADK / Gemini)
 - **Framework:** FastAPI & Uvicorn
-- **AI Agent Framework:** Google ADK Root Coordinator Agent + Gemini (`gemini-2.5-flash`)
+- **AI Agent Framework:** Google ADK Root Coordinator Agent + Gemini (`gemini-3.5-flash-lite`)
 - **Database:** SQLite (`hunar.db`) via SQLAlchemy ORM and Pydantic v2 schemas
 - **Human-in-the-Loop Pattern:** 2-stage Action Proposals (`AgentAction`). The AI analyzes and invokes read-only tools to generate proposals; writes occur only when the business owner explicitly taps "Confirm" on mobile.
 

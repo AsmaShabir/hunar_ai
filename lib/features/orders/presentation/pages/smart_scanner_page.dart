@@ -69,7 +69,9 @@ class _SmartScannerPageState extends State<SmartScannerPage> {
       final data = reply.cardData ?? reply.pendingAction?.payload;
       
       if (data == null) {
-        throw Exception('Could not extract order details. Please ensure item name and details are mentioned.');
+        // The assistant explains why (e.g. it cannot read screenshots right now); show that, not a generic error
+        final why = reply.text.trim();
+        throw Exception(why.isNotEmpty ? why : 'Could not extract order details. Please ensure item name and details are mentioned.');
       }
 
       setState(() {
@@ -109,13 +111,11 @@ class _SmartScannerPageState extends State<SmartScannerPage> {
     try {
       bool handled = false;
       if (_actionProposalId != null) {
-        try {
-          final repo = getIt<AssistantRepository>();
-          await repo.approveAction(_actionProposalId!, deadline: deadline);
-          handled = true;
-        } catch (_) {
-          handled = false;
-        }
+        // If approval fails, tell the owner. Quietly creating a different order from default values here
+        // could duplicate an order the server may already have saved.
+        final repo = getIt<AssistantRepository>();
+        await repo.approveAction(_actionProposalId!, deadline: deadline);
+        handled = true;
       }
 
       if (!handled) {

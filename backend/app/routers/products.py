@@ -46,6 +46,8 @@ def create_product(
     business_id: str = Depends(get_current_business_id)
 ):
     existing = FirestoreDB.list_documents(business_id, "products")
+    if any(str(p.get("name", "")).strip().lower() == req.name.strip().lower() for p in existing):
+        raise HTTPException(status_code=400, detail=f"A product named '{req.name}' already exists.")
     new_id = len(existing) + 1
 
     materials_data = []

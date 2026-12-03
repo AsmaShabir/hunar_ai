@@ -15,7 +15,7 @@ class OrdersRepository {
   Future<List<OrderModel>> getOrders({String? status, String? search}) async {
     // 1. What is cached locally (an unreadable cache counts as empty)
     final cached = await readCacheQuietly(() => localDb.getCachedOrders(statusFilter: status));
-    List<OrderModel> localOrders = cached.map(_orderFromRow).toList();
+    List<OrderModel> localOrders = _withoutDuplicates(cached.map(_orderFromRow).toList());
     if (search != null && search.isNotEmpty) {
       localOrders = localOrders.where((o) =>
         o.customerName.toLowerCase().contains(search.toLowerCase()) ||
@@ -73,6 +73,16 @@ class OrdersRepository {
 
     // Return server authoritative list
     return serverList.map((e) => OrderModel.fromJson(e)).toList();
+  }
+
+  /// The cache can hold the same order twice (for example one copy stored by the list and one by the detail
+  /// screen under different ids). Rows that are identical in every visible respect are one order.
+  List<OrderModel> _withoutDuplicates(List<OrderModel> orders) {
+    final seen = <String>{};
+    return orders.where((o) {
+      final key = '${o.orderNumber}|${o.customerName}|${o.deadline.toIso8601String()}|${o.totalAmount}';
+      return seen.add(key);
+    }).toList();
   }
 
   OrderModel _orderFromRow(Map<String, dynamic> row) {

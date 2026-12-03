@@ -110,7 +110,11 @@ def record_stock_adjustment(
     if req.movement_type not in ("PURCHASE", "CONSUMPTION", "ADJUSTMENT"):
         raise HTTPException(status_code=400, detail="Movement type must be PURCHASE, CONSUMPTION or ADJUSTMENT.")
 
+    if req.quantity < 0:
+        raise HTTPException(status_code=400, detail="Quantity cannot be negative.")
     curr_qty = float(target.get("quantity", 0.0))
+    if req.movement_type == "CONSUMPTION" and req.quantity > curr_qty + 1e-9:
+        raise HTTPException(status_code=400, detail=f"Only {curr_qty:g} {target.get('unit', '')} in stock; cannot use {req.quantity:g}.")
     if req.movement_type == "PURCHASE":
         target["quantity"] = curr_qty + req.quantity
     elif req.movement_type == "CONSUMPTION":

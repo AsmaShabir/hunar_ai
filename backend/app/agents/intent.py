@@ -112,6 +112,14 @@ SCHEDULE_PHRASES = [
     "availability", "available on", "free on",
 ]
 
+PRODUCT_LIST_PHRASES = [
+    "what products", "which products", "my products", "products do i sell", "what do i sell", "what i sell",
+    "product list", "price list", "my menu", "my catalogue", "my catalog", "kya bechte", "kya bechti",
+    "konsi products", "kaun si products", "products kya",
+]
+
+BALANCE_PHRASES = ["baqi", "baqaya", "balance", "remaining", "outstanding", "owe", "owed", "pending from", "unpaid"]
+
 INVENTORY_PHRASES = ["stock", "inventory", "low stock", "running low", "restock", "kitna stock"]
 
 PRICING_PHRASES = ["calculate", "calculator", "margin", "markup", "selling price"]
@@ -164,8 +172,21 @@ _NOT_DESCRIPTIVE = {"pm", "am", "baje", "bajay", "bajey", "bje", "bjay", "at", "
 # Entity extraction
 # --------------------------------------------------------------------------------------
 
+_CORRECTION_MARKER = re.compile(r"\b(?:actually|make that|make it|change (?:it )?to|instead|sorry|no wait|correction)\b", re.IGNORECASE)
+
+
 def extract_quantity(text: str) -> Optional[float]:
-    """Quantity with an explicit unit/product word ('2 pound', 'three cakes'). None if absent."""
+    """Quantity with an explicit unit/product word ('2 pound', 'three cakes'). None if absent.
+    When the customer corrects themselves ('3 cupcakes. Actually make that 6'), the latest wins."""
+    markers = list(_CORRECTION_MARKER.finditer(text))
+    if markers:
+        corrected = _extract_quantity_once(text[markers[-1].start():])
+        if corrected is not None:
+            return corrected
+    return _extract_quantity_once(text)
+
+
+def _extract_quantity_once(text: str) -> Optional[float]:
     m = _QTY_DIGITS.search(text)
     if m:
         return float(m.group(1))
@@ -217,12 +238,12 @@ class StatedPrice:
     per_unit: bool = False  # "7000 per pound" vs "price 7000" (total)
 
 
-_PRICE_KEYWORD = re.compile(rf"\b(?:price|rate|total|budget|qeemat|keemat|daam|amount)\b[^\d\n]{{0,14}}?{_NUM}{_MULT}", re.IGNORECASE)
+_PRICE_KEYWORD = re.compile(rf"\b(?:price|rate|total|qeemat|keemat|daam|amount)\b[^\d\n]{{0,14}}?{_NUM}{_MULT}", re.IGNORECASE)
 _PRICE_CURRENCY = [
     re.compile(rf"\b(?:rs\.?|pkr)\s*{_NUM}{_MULT}", re.IGNORECASE),
     re.compile(rf"{_NUM}{_MULT}\s*(?:rs|pkr|rupees|rupay|rupaye)\b", re.IGNORECASE),
 ]
-_ADVANCE_NEARBY = re.compile(r"advance|paid|deposit|token|diye|diya|bheje|bhej", re.IGNORECASE)
+_ADVANCE_NEARBY = re.compile(r"advance|paid|deposit|token|diye|diya|bheje|bhej|budget|within|upto|up to|maximum|max\b", re.IGNORECASE)
 _PER_UNIT_TAIL = re.compile(r"^\s*(?:rs\.?|rupees|pkr)?\s*(?:per\b|/|each\b|har\b|a\s+(?:pound|lb|kg)\b)", re.IGNORECASE)
 
 
@@ -487,6 +508,15 @@ def classify(message: str, has_image: bool = False, catalog_words: Sequence[str]
     # 3. Price calculator
     if has(norm, *PRICING_PHRASES) and re.search(r"\d", message) and not inquiry_override:
         return Understanding("PRICING_CALCULATION")
+
+    # 3b. Catalogue questions ("what products do I sell?") are answered from the saved products
+    if has(norm, *PRODUCT_LIST_PHRASES) and not inquiry_override:
+        return Understanding("PRODUCTS_QUERY")
+
+    # 3c. Money owed on an order or by customers ("is order ki payment kitni baqi hai?") is a finance
+    #     question even though it says "order"
+    if has(norm, *BALANCE_PHRASES) and not creation and not inquiry_override:
+        return Understanding("FINANCE_CHECK")
 
     # 4. Orders / requirements questions
     wants_req = has(norm, *REQUIREMENT_PHRASES)

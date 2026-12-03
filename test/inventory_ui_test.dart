@@ -98,6 +98,20 @@ void main() {
     await tester.pump(const Duration(seconds: 4));
   });
 
+  testWidgets('a negative quantity or cost is refused and nothing is added', (tester) async {
+    final repo = await pumpInventory(tester, []);
+    await tester.tap(find.text('Add your first item'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).at(0), 'Sugar');
+    await tester.enterText(find.byType(TextField).at(1), '-5');
+    await tester.enterText(find.byType(TextField).at(3), '-1');
+    await tester.tap(find.text('Add Item').last);
+    await tester.pumpAndSettle();
+
+    expect(repo.added, isEmpty);
+    expect(find.text('Enter 0 or more'), findsNWidgets(2));
+  });
+
   testWidgets('adding stock to an item updates its quantity', (tester) async {
     final repo = await pumpInventory(tester, [stock(7, 'Flour', 1.0)]);
     expect(find.text('Low stock!'), findsOneWidget);

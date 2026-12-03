@@ -1,6 +1,12 @@
 from typing import List, Optional, Any, Dict, Union
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, Field, ConfigDict, field_validator
 import datetime
+
+
+def _non_blank(v):
+    if v is None or not str(v).strip():
+        raise ValueError('must not be empty')
+    return str(v).strip()
 
 # --- Business Profile ---
 class BusinessProfileBase(BaseModel):
@@ -42,7 +48,10 @@ class CustomerBase(BaseModel):
     notes: Optional[str] = None
 
 class CustomerCreate(CustomerBase):
-    pass
+    @field_validator('name')
+    @classmethod
+    def _name(cls, v):
+        return _non_blank(v)
 
 class CustomerUpdate(BaseModel):
     name: Optional[str] = None
@@ -78,6 +87,14 @@ class ProductBase(BaseModel):
     production_minutes: int = 120
 
 class ProductCreate(ProductBase):
+    selling_price: float = Field(ge=0)
+    estimated_cost: float = Field(default=0.0, ge=0)
+
+    @field_validator('name')
+    @classmethod
+    def _name(cls, v):
+        return _non_blank(v)
+
     materials: Optional[List[ProductMaterialBase]] = []
 
 class ProductResponse(ProductBase):
@@ -96,15 +113,23 @@ class InventoryItemBase(BaseModel):
     low_stock_threshold: float = 2.0
 
 class InventoryItemCreate(InventoryItemBase):
-    pass
+    quantity: float = Field(ge=0)
+    reserved_quantity: float = Field(default=0.0, ge=0)
+    cost_per_unit: float = Field(ge=0)
+    low_stock_threshold: float = Field(default=2.0, ge=0)
+
+    @field_validator('name')
+    @classmethod
+    def _name(cls, v):
+        return _non_blank(v)
 
 class InventoryItemUpdate(BaseModel):
     name: Optional[str] = None
     unit: Optional[str] = None
-    quantity: Optional[float] = None
-    reserved_quantity: Optional[float] = None
-    cost_per_unit: Optional[float] = None
-    low_stock_threshold: Optional[float] = None
+    quantity: Optional[float] = Field(default=None, ge=0)
+    reserved_quantity: Optional[float] = Field(default=None, ge=0)
+    cost_per_unit: Optional[float] = Field(default=None, ge=0)
+    low_stock_threshold: Optional[float] = Field(default=None, ge=0)
 
 class InventoryItemResponse(InventoryItemBase):
     id: int
@@ -122,9 +147,9 @@ class StockAdjustmentCreate(BaseModel):
 # --- Orders ---
 class OrderItemCreate(BaseModel):
     product_id: Optional[int] = None
-    quantity: float = 1.0
-    unit_price: float = 0.0
-    estimated_unit_cost: float = 0.0
+    quantity: float = Field(default=1.0, gt=0)
+    unit_price: float = Field(default=0.0, ge=0)
+    estimated_unit_cost: float = Field(default=0.0, ge=0)
     notes: Optional[str] = None
 
 class OrderItemResponse(BaseModel):
@@ -142,11 +167,11 @@ class OrderCreate(BaseModel):
     customer_name: Optional[str] = None
     customer_phone: Optional[str] = None
     deadline: datetime.datetime
-    items: List[OrderItemCreate]
+    items: List[OrderItemCreate] = Field(min_length=1)
     customization: Optional[str] = None
     delivery_method: str = "Pickup"
     notes: Optional[str] = None
-    advance_payment: Optional[float] = 0.0
+    advance_payment: Optional[float] = Field(default=0.0, ge=0)
 
 class OrderUpdate(BaseModel):
     deadline: Optional[datetime.datetime] = None
@@ -212,9 +237,9 @@ class PaymentCreate(BaseModel):
     payment_date: Optional[datetime.datetime] = None
 
 class ExpenseCreate(BaseModel):
-    title: str
+    title: str = Field(min_length=1)
     category: str = "Ingredients"
-    amount: float
+    amount: float = Field(gt=0)
     expense_date: Optional[datetime.datetime] = None
     linked_order_id: Optional[int] = None
     accounting_type: str = "Operational"
@@ -234,13 +259,13 @@ class ExpenseResponse(BaseModel):
 
 # --- Finance & Pricing ---
 class PricingCalculationRequest(BaseModel):
-    ingredients_cost: float
-    packaging_cost: float = 0.0
-    utilities_cost: float = 0.0  # electricity, gas
-    delivery_cost: float = 0.0
-    labour_cost: float = 0.0
-    other_cost: float = 0.0
-    desired_margin_percent: float = 40.0
+    ingredients_cost: float = Field(ge=0)
+    packaging_cost: float = Field(default=0.0, ge=0)
+    utilities_cost: float = Field(default=0.0, ge=0)  # electricity, gas
+    delivery_cost: float = Field(default=0.0, ge=0)
+    labour_cost: float = Field(default=0.0, ge=0)
+    other_cost: float = Field(default=0.0, ge=0)
+    desired_margin_percent: float = Field(default=40.0, ge=0, lt=100)
     round_to_nearest: int = 50
 
 class PricingCalculationResponse(BaseModel):

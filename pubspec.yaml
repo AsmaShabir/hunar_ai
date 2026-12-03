@@ -44,6 +44,7 @@ dependencies:
   # Document Generation
   pdf: ^3.11.3
   printing: ^5.13.4
+  speech_to_text: ^7.4.0
 
 dependency_overrides:
   archive: ^4.0.10

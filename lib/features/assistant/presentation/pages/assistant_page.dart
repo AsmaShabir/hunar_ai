@@ -9,6 +9,7 @@ import '../../../../core/widgets/app_toast.dart';
 import '../../../../core/widgets/deadline_picker.dart';
 import '../bloc/assistant_bloc.dart';
 import '../../data/models/chat_message.dart';
+import 'package:speech_to_text/speech_to_text.dart' as stt;
 
 class AssistantPage extends StatelessWidget {
   const AssistantPage({super.key});
@@ -32,6 +33,9 @@ class AssistantView extends StatefulWidget {
 class _AssistantViewState extends State<AssistantView> {
   final TextEditingController _textController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
+  final stt.SpeechToText _speech = stt.SpeechToText();
+  bool _listening = false;
+  bool _urdu = false; // long-press on the mic switches the spoken language
 
   @override
   void initState() {
@@ -43,9 +47,89 @@ class _AssistantViewState extends State<AssistantView> {
 
   @override
   void dispose() {
+    _speech.cancel();
     _textController.dispose();
     _scrollController.dispose();
     super.dispose();
+  }
+
+  /// Tap the mic, speak, and the words are sent to the assistant when you stop talking.
+  Future<void> _toggleVoice() async {
+    if (_listening) {
+      await _speech.stop(); // the final words arrive in onResult and are sent from there
+      return;
+    }
+    if (context.read<AssistantBloc>().state.isSending) return;
+    if (!getIt<ConnectivityService>().isOnline) {
+      AppToast.showInfo(context, 'The assistant needs an internet connection.', title: 'Offline Mode');
+      return;
+    }
+    final ready = await _speech.initialize(
+      onStatus: (status) {
+        if (mounted && (status == 'done' || status == 'notListening')) setState(() => _listening = false);
+      },
+      onError: (error) {
+        if (!mounted) return;
+        setState(() => _listening = false);
+        final denied = error.errorMsg.contains('permission');
+        AppToast.showInfo(
+          context,
+          denied
+              ? 'Allow the microphone for Hunar in your phone settings to talk to the assistant.'
+              : 'I could not hear that. Tap the mic and try again.',
+          title: 'Voice input',
+        );
+      },
+    );
+    if (!mounted) return;
+    if (!ready) {
+      AppToast.showInfo(
+        context,
+        'Voice input is not available on this phone. Allow the microphone, or type your message.',
+        title: 'Voice input',
+      );
+      return;
+    }
+    String? localeId;
+    if (_urdu) {
+      final locales = await _speech.locales();
+      for (final l in locales) {
+        if (l.localeId.toLowerCase().startsWith('ur')) localeId = l.localeId;
+      }
+      if (localeId == null && mounted) {
+        AppToast.showInfo(context, 'Urdu voice is not installed on this phone, so I will listen in your phone language.', title: 'Voice input');
+      }
+    }
+    setState(() => _listening = true);
+    _textController.clear();
+    await _speech.listen(
+      onResult: (result) {
+        if (!mounted) return;
+        _textController.text = result.recognizedWords;
+        _textController.selection = TextSelection.collapsed(offset: _textController.text.length);
+        if (result.finalResult) {
+          setState(() => _listening = false);
+          final words = result.recognizedWords.trim();
+          if (words.isNotEmpty) _sendMessage(words);
+        }
+      },
+      listenOptions: stt.SpeechListenOptions(
+        localeId: localeId,
+        listenFor: const Duration(seconds: 30),
+        pauseFor: const Duration(seconds: 3),
+        partialResults: true,
+        cancelOnError: true,
+      ),
+    );
+  }
+
+  void _toggleVoiceLanguage() {
+    setState(() => _urdu = !_urdu);
+    AppToast.showInfo(
+      context,
+      _urdu ? 'Voice language: Urdu. Tap the mic and speak.' : 'Voice language: your phone language. Tap the mic and speak.',
+      title: 'Voice input',
+    );
   }
 
   void _scrollToBottom() {
@@ -679,32 +763,33 @@ class _AssistantViewState extends State<AssistantView> {
                   controller: _textController,
                   textInputAction: TextInputAction.send,
                   onSubmitted: _sendMessage,
-                  decoration: const InputDecoration(
-                    hintText: 'Ask Hunar...',
-                    hintStyle: TextStyle(fontSize: 14, color: AppColors.textMuted),
+                  decoration: InputDecoration(
+                    hintText: _listening ? 'Listening... speak now' : 'Ask Hunar...',
+                    hintStyle: const TextStyle(fontSize: 14, color: AppColors.textMuted),
                     // The app theme gives every field a white fill and outline; this one sits inside its own pill
                     filled: false,
                     border: InputBorder.none,
                     enabledBorder: InputBorder.none,
                     focusedBorder: InputBorder.none,
                     isDense: true,
-                    contentPadding: EdgeInsets.symmetric(vertical: 12),
+                    contentPadding: const EdgeInsets.symmetric(vertical: 12),
                   ),
                 ),
               ),
             ),
             const SizedBox(width: 6),
-            Container(
-              decoration: const BoxDecoration(
-                color: AppColors.primaryPlum,
-                shape: BoxShape.circle,
-              ),
-              child: IconButton(
-                icon: const Icon(Icons.mic, color: Colors.white, size: 20),
-                onPressed: () {
-                  // Mic: open the scan-order page for voice/image input
-                  context.push('/scan-order');
-                },
+            GestureDetector(
+              onLongPress: _toggleVoiceLanguage,
+              child: Container(
+                decoration: BoxDecoration(
+                  color: _listening ? AppColors.errorRed : AppColors.primaryPlum,
+                  shape: BoxShape.circle,
+                ),
+                child: IconButton(
+                  tooltip: _listening ? 'Stop listening' : 'Speak to the assistant (hold to change language)',
+                  icon: Icon(_listening ? Icons.stop_rounded : Icons.mic, color: Colors.white, size: 20),
+                  onPressed: _toggleVoice,
+                ),
               ),
             ),
           ],

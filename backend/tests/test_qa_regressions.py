@@ -331,3 +331,23 @@ def test_dashboard_orders_count_is_every_order_that_is_not_cancelled(client):
     dash = client.get("/business/dashboard").json()
     assert dash["orders_count"] == 2  # one pending plus one delivered; the cancelled one is not counted
     assert dash["pending_orders_count"] == 1
+
+
+def test_customer_names_are_unique_ignoring_case(client):
+    assert client.post("/customers", json={"name": "Maryam Hassan"}).status_code == 200
+    assert client.post("/customers", json={"name": "maryam hassan "}).status_code == 400
+    assert len(client.get("/customers").json()) == 1
+
+
+def test_demo_data_in_production_only_fills_an_empty_workspace(client, monkeypatch):
+    from app.config import settings
+    monkeypatch.setattr(settings, "APP_ENV", "production")
+    first = client.post("/business/demo/seed")
+    assert first.status_code == 200, first.text
+    assert client.get("/orders").json()  # sample orders were added
+    again = client.post("/business/demo/seed")
+    assert again.status_code == 403  # now it has records: refuse instead of overwriting
+    app.dependency_overrides[get_current_business_id] = lambda: OTHER
+    _, cake, _ = setup_bakery(client)
+    make_order(client, cake, qty=1)
+    assert client.post("/business/demo/seed").status_code == 403  # a real business is never touched

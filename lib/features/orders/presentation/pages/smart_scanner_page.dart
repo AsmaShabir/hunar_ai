@@ -24,6 +24,7 @@ class _SmartScannerPageState extends State<SmartScannerPage> {
   bool _isAnalyzing = false;
   Map<String, dynamic>? _extractedData;
   String? _actionProposalId;
+  List<String> _warnings = const [];
   DateTime? _deadline; // only what the message stated, or what the owner picked - never guessed
 
   Future<void> _pickImage() async {
@@ -77,6 +78,7 @@ class _SmartScannerPageState extends State<SmartScannerPage> {
       setState(() {
         _extractedData = Map<String, dynamic>.from(data);
         _actionProposalId = reply.pendingAction?.id;
+        _warnings = reply.pendingAction?.warnings ?? const [];
         _deadline = DateTime.tryParse(data['deadline']?.toString() ?? '')?.toLocal();
         _isAnalyzing = false;
       });
@@ -337,16 +339,36 @@ class _SmartScannerPageState extends State<SmartScannerPage> {
                     const SizedBox(height: 14),
                     const Divider(color: AppColors.border, height: 1),
                     const SizedBox(height: 14),
-                    const Row(
-                      children: [
-                        Icon(Icons.check_circle_outline, color: AppColors.successEmerald, size: 16),
-                        SizedBox(width: 6),
-                        Text(
-                          'Parsed dynamically from live message text',
-                          style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: AppColors.successEmerald),
+                    if (_warnings.isEmpty)
+                      const Row(
+                        children: [
+                          Icon(Icons.check_circle_outline, color: AppColors.successEmerald, size: 16),
+                          SizedBox(width: 6),
+                          Text(
+                            'Parsed dynamically from live message text',
+                            style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: AppColors.successEmerald),
+                          ),
+                        ],
+                      )
+                    else
+                      // Anything the assistant is unsure about (estimated price, extra items) is shown, not hidden
+                      for (final w in _warnings)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 6),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Icon(Icons.info_outline, color: AppColors.warningAmber, size: 16),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  w,
+                                  style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: AppColors.warningAmber),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
-                      ],
-                    ),
                   ],
                 ),
               ),

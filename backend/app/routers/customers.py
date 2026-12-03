@@ -55,6 +55,8 @@ def create_customer(
     business_id: str = Depends(get_current_business_id)
 ):
     existing = FirestoreDB.list_documents(business_id, "customers")
+    if any(str(c.get("name", "")).strip().lower() == req.name.strip().lower() for c in existing):
+        raise HTTPException(status_code=400, detail=f"A customer named '{req.name}' already exists.")
     new_id = len(existing) + 1
     data = {
         "id": new_id,

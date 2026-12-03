@@ -261,7 +261,28 @@ Backend: `https://hunar-ai-jet.vercel.app/health` healthy; Gemini now answers (e
 
 Not re-tested this round (need a password or were already covered): login again and account B, large-font login screen on device, TalkBack, Urdu text rendering, 20-minute soak, offline order drafts (the app has no offline order creation).
 
-Remaining known gaps: release APK still signed with the debug key; CORS is open; `/business/clear` has no server-side confirmation; Home "Orders" tile shows 1 with 2 orders (its definition is unclear); invoice "Balance Due: Rs. 0" is shown in red.
+Remaining known gaps: release APK still signed with the debug key; CORS is open; `/business/clear` has no server-side confirmation; (both of the cosmetic items previously listed here, the Home Orders tile and the red Rs 0 balance, were fixed and verified on device in the final pass).
 
 ### Verdict: READY WITH KNOWN NON-BLOCKING ISSUES
 The core journey (create order, approve once, pay, invoice, deliver, restart) and the AI flow work on the real app. Remaining work is signing, hardening and a few cosmetic items.
+
+### Addendum 6: last two cosmetic fixes verified on device (commit 78797d1, APK built 16:15)
+- Home "Orders" tile now counts every non-cancelled order: shows 2 with HN-0001 (delivered) and HN-0002 (pending).
+- Invoice "Balance Due": green for fully paid HN-0001 (Rs 0), red for HN-0002 (Rs 1,500 owed).
+
+## 14. Full final pass for the Buildathon submission (emulator, release APK, production backend)
+| Area | Result |
+|---|---|
+| Cold start | PASS: 1.5 s (`am start -W`), straight to the dashboard, session kept |
+| Dashboard | PASS: Revenue 7,500 = 5,000 + 2,500 booked; profit 4,800 = sales minus cost estimates; Unpaid 1,500; every shortcut and tile opens the right screen |
+| Finance | PASS: Sales 7,500, cash 6,000, outstanding 1,500; expenses 800 and 200 add to 1,000; empty or negative expense refused |
+| Customers | PASS: Fatima Ali shows 2 orders and Rs 1,500 due. **FAIL then fixed:** "maryam hassan" was accepted as a duplicate of "Maryam Hassan"; the backend now refuses it (needs deploy) |
+| Shopping list, schedule, profile | PASS: manual item added; schedule shows load per day (Sat Dec 5 1/5); profile dialogs open |
+| Scanner demo inquiry | PASS: Pineapple Cake x1, Size 2 lb, Saturday 6 PM, customer Ali Raza. The card now shows the assistant's "price is only an estimate" warning (app change, in the rebuilt APK) |
+| Demo data button | Found: production refused all sample-data loading, so the "Load Demo Data" button on a fresh workspace would show an error. Now allowed only into a completely empty workspace, never resetting anything (needs deploy; tested with mocks) |
+| Soak | PASS: 284 taps and swipes over 4 minutes, no crash, no ANR, 113 MB |
+| Gemini | PASS: free-form chat and screenshot reading work on the live backend |
+
+Automated: `flutter analyze` clean; `flutter test` all passed; `pytest` 117 passed, 1 skipped.
+
+Test data left in the bakery QA account: an item "NegTest" with stock -5 g (created before validation existed; it shows in the shopping list), a duplicate customer row, and QA expenses. Use a fresh account for the live demo.

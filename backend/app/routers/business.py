@@ -32,10 +32,18 @@ def get_dashboard(business_id: str = Depends(get_current_business_id)):
 def seed_database(reset: bool = True, business_id: str = Depends(get_current_business_id)):
     from app.config import settings
     if settings.APP_ENV == "production":
-        raise HTTPException(
-            status_code=403,
-            detail="Demo data seeding is disabled in production to protect real business records."
+        # Real businesses must never be overwritten. Sample data may only go into a workspace that is still
+        # completely empty, and it never resets anything.
+        has_records = any(
+            FirestoreDB.list_documents(business_id, collection)
+            for collection in ("orders", "products", "customers", "inventory")
         )
+        if has_records:
+            raise HTTPException(
+                status_code=403,
+                detail="Sample data can only be loaded into an empty workspace, to protect your real business records."
+            )
+        reset = False
     from app.services.seed_data import seed_demo_data
     seed_demo_data(business_id=business_id, reset=reset)
     return {"status": "success", "message": "Demo data seeded successfully in Firestore."}

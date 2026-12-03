@@ -721,6 +721,11 @@ class HunarCoordinatorAgent:
             )
             qty = float(data.get("quantity") or self._extract_quantity(raw_message) or 1.0)
             customization = data.get("customization") or self._extract_customization(raw_message)
+            # "2 pound cake" is one cake that weighs 2 lb: the weight goes in the note, not the quantity
+            size = nlu.extract_size(raw_message)
+            if size and not data.get("customization"):
+                size_text = f"Size: {size[0]:g} {size[1]}"
+                customization = size_text if customization == "Standard order specifications" else f"{size_text}, {customization}"
             # Only use a due date/time the message actually states - never invent one.
             due_date, due_time = nlu.extract_deadline_parts(raw_message)
             deadline_str = data.get("deadline_iso")
@@ -744,9 +749,7 @@ class HunarCoordinatorAgent:
             if prod is not None and others:
                 listed = ", ".join(f"{q:g} × {p.get('name')}" for p, q in others)
                 extra_notes.append(f"Your message also mentions {listed}. I can prepare one item per order, so create that as a separate order.")
-            if prod is not None and not data.get("quantity") and re.search(r"\d\s*(?:pounds?|lbs?)\b", raw_message, re.IGNORECASE) \
-                    and not re.search(r"\b(?:pound|lb|kg)\b", str(prod.get("name", "")), re.IGNORECASE):
-                extra_notes.append("I read the pounds as the quantity. If it is one cake of that weight, set quantity 1 and put the weight in the note.")
+
 
             if prod:
                 selling_price = float(prod.get("selling_price", 3000.0)) * qty
@@ -761,7 +764,7 @@ class HunarCoordinatorAgent:
             # A price the owner states always wins over the catalogue/estimate
             stated = nlu.extract_price(raw_message)
             if stated:
-                selling_price = stated.amount * qty if stated.per_unit else stated.amount
+                selling_price = stated.amount * qty * (size[0] if size else 1.0) if stated.per_unit else stated.amount
             # Cost per unit for profit tracking: the catalogue cost, else the price less the default margin
             default_margin = float(FirestoreDB.get_business_profile(self.business_id).get("default_margin", 40.0)) / 100.0
             unit_cost = float(prod.get("estimated_cost", 0.0)) if prod else (selling_price / qty) * (1.0 - default_margin)

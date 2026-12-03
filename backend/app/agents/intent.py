@@ -158,14 +158,17 @@ NUMBER_WORDS = {
     "nine": 9, "ten": 10, "half": 0.5,
 }
 
-_UNIT = (r"(?:pounds?|lbs?|kgs?|kilos?|pcs|pc|pieces?|boxes|box|dozens?|cakes?|cupcakes?|brownies|"
+# Weight words describe the SIZE of one item ("2 pound cake" is one 2 lb cake), never how many there are
+WEIGHT_WORDS = {"pound", "pounds", "lb", "lbs", "kg", "kgs", "kilo", "kilos"}
+_UNIT = (r"(?:pcs|pc|pieces?|boxes|box|dozens?|cakes?|cupcakes?|brownies|"
          r"cookies|suits?|kurtis?|dress(?:es)?|shirts?)")
+_SIZE = re.compile(r"(?<![\d.])(\d{1,3}(?:\.\d+)?|" + "|".join(NUMBER_WORDS) + r")\s*(pounds?|lbs?|kgs?|kilos?)\b", re.IGNORECASE)
 _QTY_DIGITS = re.compile(rf"(?<![\d.])(\d{{1,3}}(?:\.\d+)?)\s*{_UNIT}\b", re.IGNORECASE)
 _QTY_WORDS = re.compile(rf"\b({'|'.join(NUMBER_WORDS)})\s+{_UNIT}\b", re.IGNORECASE)
 _NOUN = r"(?:cakes?|cupcakes?|brownies|cookies|suits?|kurtis?|dress(?:es)?|shirts?|pastr(?:y|ies)|donuts?)"
 # '2 chocolate cakes', 'two strawberry cakes' (a couple of descriptive words before the noun)
 _QTY_LOOSE = re.compile(rf"(?<![\d.])(\d{{1,3}}(?:\.\d+)?|{'|'.join(NUMBER_WORDS)})\s+((?:[a-z]+\s+){{1,2}}){_NOUN}\b", re.IGNORECASE)
-_NOT_DESCRIPTIVE = {"pm", "am", "baje", "bajay", "bajey", "bje", "bjay", "at", "by", "on", "for", "tak", "sham", "shaam", "subah"}
+_NOT_DESCRIPTIVE = {"pound", "pounds", "lb", "lbs", "kg", "kgs", "kilo", "kilos", "pm", "am", "baje", "bajay", "bajey", "bje", "bjay", "at", "by", "on", "for", "tak", "sham", "shaam", "subah"}
 
 
 # --------------------------------------------------------------------------------------
@@ -173,6 +176,16 @@ _NOT_DESCRIPTIVE = {"pm", "am", "baje", "bajay", "bajey", "bje", "bjay", "at", "
 # --------------------------------------------------------------------------------------
 
 _CORRECTION_MARKER = re.compile(r"\b(?:actually|make that|make it|change (?:it )?to|instead|sorry|no wait|correction)\b", re.IGNORECASE)
+
+
+def extract_size(text: str) -> Optional[Tuple[float, str]]:
+    """The weight of one item ('2 pound cake' -> (2.0, 'lb'), '1 kg' -> (1.0, 'kg')). None if absent."""
+    m = _SIZE.search(text)
+    if not m:
+        return None
+    raw = m.group(1).lower()
+    value = float(NUMBER_WORDS[raw]) if raw in NUMBER_WORDS else float(raw)
+    return value, ("kg" if m.group(2).lower().startswith(("kg", "kilo")) else "lb")
 
 
 def extract_quantity(text: str) -> Optional[float]:
@@ -477,7 +490,7 @@ def classify(message: str, has_image: bool = False, catalog_words: Sequence[str]
     creation = has(norm, *CREATE_PHRASES) and not starts_with_question
     desire = has(norm, *DESIRE_PHRASES)
     product = has_product_word(norm, catalog_words)
-    qty = extract_quantity(message) is not None
+    qty = extract_quantity(message) is not None or extract_size(message) is not None
     when = has_when(message)
     order_word = has(norm, "order", "orders")
     plural_orders = "orders" in tokens

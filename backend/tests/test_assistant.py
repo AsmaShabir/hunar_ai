@@ -101,7 +101,9 @@ def test_quantity_ignores_times_and_phone_numbers():
     assert nlu.extract_quantity("wednesday 2:00 pm strawberry cake") is None
     assert nlu.extract_quantity("Customer Ali 03217654321 cake") is None
     assert nlu.extract_quantity("2 chocolate cakes") == 2.0
-    assert nlu.extract_quantity("3 pound cake") == 3.0
+    assert nlu.extract_quantity("3 pound cake") is None  # pounds are a size, not a count
+    assert nlu.extract_size("3 pound cake") == (3.0, "lb")
+    assert nlu.extract_size("a 2 kg cake") == (2.0, "kg")
 
 
 def test_flavor_typos_are_recognised():
@@ -141,7 +143,8 @@ def test_order_inquiry_proposal_then_confirm_creates_the_right_order(client):
     assert data["pending_action"]["action_type"] == "CREATE_ORDER"
     payload = data["pending_action"]["payload"]
     assert payload["product_name"] == "Fresh Strawberry Cake"
-    assert payload["quantity"] == 2.0
+    assert payload["quantity"] == 1.0  # one cake that weighs 2 pounds
+    assert "Size: 2 lb" in payload["customization"]
     deadline = datetime.datetime.fromisoformat(payload["deadline"])
     assert deadline.strftime("%A") == "Tuesday" and deadline.utcoffset() == datetime.timedelta(hours=5)
     assert "Tuesday" in data["reply"]
@@ -204,8 +207,8 @@ def test_stated_price_is_used_instead_of_a_computed_one(client):
     payload = data["pending_action"]["payload"]
     assert payload["customer_name"] == "Esha"
     assert payload["product_name"] == "Fresh Strawberry Cake"
-    assert payload["quantity"] == 3.0
-    assert payload["total_price"] == 7000 and payload["unit_price"] == pytest.approx(7000 / 3)
+    assert payload["quantity"] == 1.0 and "Size: 3 lb" in payload["customization"]
+    assert payload["total_price"] == 7000 and payload["unit_price"] == 7000
     assert "Rs. 7,000" in data["reply"] and "as you said" in data["reply"]
 
     per_pound = chat(client, "strawberry cake 3 pounds friday 5pm price 1500 per pound")
@@ -397,6 +400,6 @@ def test_custom_cake_names_describe_what_was_asked_for(client, message, product)
 def test_the_exact_message_from_the_app(client):
     data = chat(client, "create an order . customer name is Esha . frozen themed cake , 3 pounds . price is 8 thousand")
     payload = data["pending_action"]["payload"]
-    assert (payload["customer_name"], payload["quantity"], payload["total_price"]) == ("Esha", 3.0, 8000)
+    assert (payload["customer_name"], payload["quantity"], payload["total_price"]) == ("Esha", 1.0, 8000)
     assert payload["customer_id"] is None  # a new customer, not Ayesha
     assert payload["deadline"] is None and data["missing_information"] == ["due date", "due time"]

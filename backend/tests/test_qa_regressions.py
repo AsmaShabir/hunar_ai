@@ -218,6 +218,19 @@ def test_scanner_two_cakes_and_a_brownie_box_uses_the_catalogue(client):
     assert "Brownie Box" in " ".join(data["pending_action"]["warnings"] or [])  # second item is flagged, not dropped silently
 
 
+def test_pounds_are_the_size_of_one_cake_not_the_quantity(client):
+    setup_bakery(client)
+    data = scan(client, "Mujhe 2 pound chocolate cake chahiye. Pink decoration. Delivery Friday ko chahiye.")
+    payload = data["pending_action"]["payload"]
+    assert payload["quantity"] == 1 and payload["total_price"] == 2500
+    assert "Size: 2 lb" in payload["customization"]
+    two = scan(client, "I need 2 chocolate cakes, 2 pound each")
+    assert two["pending_action"]["payload"]["quantity"] == 2
+    assert two["pending_action"]["payload"]["total_price"] == 5000
+    per_pound = scan(client, "chocolate cake 3 pounds friday 5pm price 1500 per pound")
+    assert per_pound["pending_action"]["payload"]["total_price"] == 4500
+
+
 def test_scanner_does_not_use_delivery_as_customer_name(client):
     setup_bakery(client)
     data = scan(client, "Assalam o Alaikum. Mujhe 2 pound chocolate cake chahiye. Pink decoration honi chahiye. Delivery Friday ko chahiye. Price bata dein.")
@@ -237,7 +250,7 @@ def test_unlisted_product_is_flagged_as_an_estimate(client):
 def test_quantity_correction_uses_the_latest_number():
     from app.agents import intent as nlu
     assert nlu.extract_quantity("I want 3 cupcakes. Actually make that 6 cupcakes.") == 6.0
-    assert nlu.extract_quantity("3 pound cake") == 3.0
+    assert nlu.extract_quantity("3 pound cake") is None
 
 
 def test_plain_cupcakes_are_not_turned_into_a_branded_product(client):

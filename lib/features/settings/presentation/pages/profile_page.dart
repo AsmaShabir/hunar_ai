@@ -556,11 +556,14 @@ class _ProfilePageState extends State<ProfilePage> {
                       children: [
                         ListTile(
                           leading: const Icon(Icons.language, color: AppColors.primaryPlum),
-                          title: const Text('Language (English / Urdu / Roman Urdu)'),
-                          subtitle: const Text('AI assistant naturally supports Roman Urdu'),
-                          trailing: const Text('En / اردو', style: TextStyle(fontWeight: FontWeight.bold, color: AppColors.primaryPlum)),
+                          title: const Text('Assistant languages'),
+                          subtitle: const Text('Chat in English, Urdu or Roman Urdu. The assistant understands all three and replies in the language you write in.'),
                           onTap: () {
-                            AppToast.showInfo(context, 'Bilingual English & Urdu active.');
+                            AppToast.showInfo(
+                              context,
+                              'There is nothing to switch: just write to the assistant in English, Urdu or Roman Urdu.',
+                              title: 'Languages',
+                            );
                           },
                         ),
                         const Divider(height: 1),
@@ -612,7 +615,7 @@ class _ProfilePageState extends State<ProfilePage> {
                       children: [
                         Text('Hunar AI v1.0.0', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: AppColors.primaryPlum)),
                         SizedBox(height: 4),
-                        Text('GDG Live Pakistan — Agents of Change Buildathon 2026', style: TextStyle(fontSize: 12, color: AppColors.textSecondary)),
+                        Text('Your talent. Our intelligence.', style: TextStyle(fontSize: 12, color: AppColors.textSecondary)),
                         SizedBox(height: 2),
                         Text('Empowering Pakistani home entrepreneurs through agentic AI.', style: TextStyle(fontSize: 11.5, color: AppColors.textSecondary)),
                       ],

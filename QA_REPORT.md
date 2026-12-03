@@ -231,3 +231,37 @@ Correction: OFF-15 in section 9 was marked FAIL because no message appeared in m
 New tests: `backend/tests/test_qa_regressions.py` (26 cases) and one inventory widget test. Results: `pytest` 113 passed / 1 skipped, `flutter test` 52 passed / 1 skipped, `flutter analyze` clean.
 
 Not changed, on purpose: release signing (needs your own keystore), CORS origins (the Flutter web build's origin is unknown), the server-side confirmation on `/business/clear` (the app would need a matching change), the shortage warning when an order reserves more than is in stock (would change the order response), and (changed afterwards at the owner's request) "N pound" is now read as the size of one item: quantity stays 1 and the note says "Size: N lb"; a stated "per pound" price is multiplied by the pounds.
+
+## 13. Final retest on device after the fixes (commit 66bd08d deployed on Vercel, new APK, bakery account)
+Backend: `https://hunar-ai-jet.vercel.app/health` healthy; Gemini now answers (env var is `GOOGLE_API_KEY`, model `gemini-3.5-flash-lite`).
+
+| ID | Result | Evidence |
+|---|---|---|
+| AI-09 products | PASS | Lists Brownie Box Rs 1,200 and Chocolate Cake Rs 2,500 |
+| AI-07 / journey B balance | PASS | "Is order ki payment kitni baqi hai?" gives order HN-0001: total 5,000, received 5,000, fully paid |
+| AI-15, AI-16 | PASS | "No customer named Zubaida Noor"; "couldn't find order HN-9999" |
+| AI-07 pending from customers | PASS | Reports real unpaid total |
+| AI free-form (Gemini) | PASS | Caption for chocolate cake and Roman Urdu small talk, grounded in the business name |
+| SCAN-A | PASS | Customer not "Delivery"; Chocolate Cake x1, Rs 2,500, delivery, "Size: 2 lb" |
+| SCAN-B | PASS | Chocolate Cake x2 = Rs 5,000 (budget 7,000 not used as price), Brownie Box flagged as separate order |
+| SCAN-C, SCAN-D | PASS (flagged) | "Birthday Cake" and "Cupcakes" x6 shown as estimates with a warning; no branded product invented |
+| SCAN-E | PASS | No payment recorded from a customer's claim |
+| SCAN-01 screenshot | PASS | Gemini reads the image: Chocolate Cake x1, Size 2 lb, Rs 2,500 |
+| AGENT-09, AGENT-08 | PASS | Decline creates nothing; confirming creates exactly one order (HN-0002) |
+| ORD-17 | PASS | Delivered order cannot be cancelled ("A Delivered order cannot be changed to Cancelled."); Ready cannot move back to In Progress |
+| FIN-05..08 | PASS | The payment sheet shows "Enter an amount above 0" and "More than the remaining Rs. 2,500"; Rs 1,000 recorded, balance Rs 1,500 |
+| PROD-11 | PASS | Duplicate "chocolate cake" refused: "A product named 'chocolate cake' already exists." |
+| INV-06 | PASS | Negative stock refused in the form ("Enter 0 or more") |
+| PDF-02 | PASS | Invoice header shows "Sidra's Cakes" |
+| DASH bell | PASS | Reports "1 item(s) low on stock, Rs 1500 unpaid, 1 order pending" |
+| OFF-02 | PASS | Offline list shows HN-0001 and HN-0002 once each |
+| OFF-15 | PASS | Offline chat send shows "Offline Mode, requires an internet connection" |
+| UI-11 | PASS | Home at 1.6x font scale readable; login tab fixed in code (not re-tested on device) |
+| PERF-09 | PASS | 100 tab switches: no crash, no ANR, about 99 MB memory |
+
+Not re-tested this round (need a password or were already covered): login again and account B, large-font login screen on device, TalkBack, Urdu text rendering, 20-minute soak, offline order drafts (the app has no offline order creation).
+
+Remaining known gaps: release APK still signed with the debug key; CORS is open; `/business/clear` has no server-side confirmation; Home "Orders" tile shows 1 with 2 orders (its definition is unclear); invoice "Balance Due: Rs. 0" is shown in red.
+
+### Verdict: READY WITH KNOWN NON-BLOCKING ISSUES
+The core journey (create order, approve once, pay, invoice, deliver, restart) and the AI flow work on the real app. Remaining work is signing, hardening and a few cosmetic items.

@@ -43,6 +43,7 @@ class DashboardRepository {
       monthlyProfit: 0.0,
       revenueGrowthPct: 0.0,
       todayOrdersCount: 0,
+      ordersCount: 0,
       pendingOrdersCount: 0,
       unpaidAmount: 0.0,
       lowStockCount: 0,

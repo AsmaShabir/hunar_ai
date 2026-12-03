@@ -596,6 +596,7 @@ class BusinessService:
         monthly_cost = 0.0
         today_orders_count = 0
         pending_orders_count = 0
+        orders_count = 0
         total_sales = 0.0
         cash_received = 0.0
         unpaid_amount = 0.0
@@ -606,6 +607,7 @@ class BusinessService:
             cost = float(o.get("cost_estimate", 0.0))
 
             if status != "Cancelled":
+                orders_count += 1
                 total_sales += tot
                 # Money position is taken per order (same source as the Orders tab), so a cancelled
                 # order's advance can no longer reduce what other orders still owe.
@@ -681,6 +683,7 @@ class BusinessService:
             "monthly_profit": monthly_profit,
             "revenue_growth_pct": revenue_growth_pct,
             "today_orders_count": today_orders_count,
+            "orders_count": orders_count,
             "pending_orders_count": pending_orders_count,
             "unpaid_amount": unpaid_amount,
             "cash_received": cash_received,

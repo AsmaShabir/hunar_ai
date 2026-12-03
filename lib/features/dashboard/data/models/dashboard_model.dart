@@ -6,6 +6,7 @@ class DashboardData {
   final double monthlyProfit;
   final double revenueGrowthPct;
   final int todayOrdersCount;
+  final int ordersCount;
   final int pendingOrdersCount;
   final double unpaidAmount;
   final int lowStockCount;
@@ -21,6 +22,7 @@ class DashboardData {
     required this.monthlyProfit,
     required this.revenueGrowthPct,
     required this.todayOrdersCount,
+    required this.ordersCount,
     required this.pendingOrdersCount,
     required this.unpaidAmount,
     required this.lowStockCount,
@@ -38,6 +40,8 @@ class DashboardData {
       monthlyProfit: (json['monthly_profit'] as num?)?.toDouble() ?? 0.0,
       revenueGrowthPct: (json['revenue_growth_pct'] as num?)?.toDouble() ?? 0.0,
       todayOrdersCount: json['today_orders_count'] ?? 0,
+      // Older servers do not send the total; fall back to the pending count
+      ordersCount: json['orders_count'] ?? json['pending_orders_count'] ?? 0,
       pendingOrdersCount: json['pending_orders_count'] ?? 0,
       unpaidAmount: (json['unpaid_amount'] as num?)?.toDouble() ?? 0.0,
       lowStockCount: json['low_stock_count'] ?? 0,

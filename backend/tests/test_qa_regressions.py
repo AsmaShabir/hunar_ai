@@ -319,3 +319,15 @@ def test_other_business_cannot_touch_these_records(client):
     assert client.get("/inventory").json() == []
     app.dependency_overrides[get_current_business_id] = lambda: BIZ
     assert client.get(f"/orders/{order['id']}").json()["status"] == "Confirmed"
+
+
+def test_dashboard_orders_count_is_every_order_that_is_not_cancelled(client):
+    _, cake, _ = setup_bakery(client)
+    a = make_order(client, cake, qty=1)
+    make_order(client, cake, qty=1)
+    delivered = make_order(client, cake, qty=1)
+    client.post(f"/orders/{delivered['id']}/status", json={"status": "Delivered"})
+    client.post(f"/orders/{a['id']}/status", json={"status": "Cancelled"})
+    dash = client.get("/business/dashboard").json()
+    assert dash["orders_count"] == 2  # one pending plus one delivered; the cancelled one is not counted
+    assert dash["pending_orders_count"] == 1

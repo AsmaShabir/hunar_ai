@@ -48,7 +48,7 @@ class FakeDashboardRepository extends DashboardRepository {
   @override
   Future<DashboardData> getDashboardData() async => DashboardData(
         businessName: 'Jhumka shop', ownerName: 'Eman', currency: 'PKR', monthlyRevenue: 21000, monthlyProfit: 8000,
-        revenueGrowthPct: 0, todayOrdersCount: 0, pendingOrdersCount: 4, unpaidAmount: 21000, lowStockCount: 1,
+        revenueGrowthPct: 0, todayOrdersCount: 0, ordersCount: 4, pendingOrdersCount: 4, unpaidAmount: 21000, lowStockCount: 1,
         weeklySales: weeklySales, hunarBriefing: 'hi', upcomingPriorities: const [],
       );
 }

@@ -349,6 +349,7 @@ class DashboardResponse(BaseModel):
     monthly_profit: float
     revenue_growth_pct: float
     today_orders_count: int
+    orders_count: int = 0  # every order that is not cancelled
     pending_orders_count: int
     unpaid_amount: float
     low_stock_count: int

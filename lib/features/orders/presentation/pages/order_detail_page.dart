@@ -133,7 +133,7 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
                       children: [
                         pw.Text('Subtotal: ${AppFormatters.formatCurrency(_order!.totalAmount)}', style: pw.TextStyle(fontWeight: pw.FontWeight.bold)),
                         pw.Text('Paid: ${AppFormatters.formatCurrency(_order!.paidAmount)}', style: const pw.TextStyle(color: PdfColors.green800)),
-                        pw.Text('Balance Due: ${AppFormatters.formatCurrency(_order!.remainingBalance)}', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 14, color: PdfColors.red800)),
+                        pw.Text('Balance Due: ${AppFormatters.formatCurrency(_order!.remainingBalance)}', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 14, color: _order!.remainingBalance > 0 ? PdfColors.red800 : PdfColors.green800)),
                       ],
                     ),
                   ],

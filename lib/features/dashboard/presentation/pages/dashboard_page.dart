@@ -258,7 +258,7 @@ class DashboardView extends StatelessWidget {
                   child: _buildQuickStatCard(
                     icon: Icons.shopping_bag_outlined,
                     label: 'Orders',
-                    value: '${data.todayOrdersCount + data.pendingOrdersCount}',
+                    value: '${data.ordersCount}',
                     onTap: () => context.go('/orders'),
                   ),
                 ),
